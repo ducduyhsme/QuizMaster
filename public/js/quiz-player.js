@@ -291,6 +291,15 @@ const QuizPlayer = (() => {
     const seenDedupeKeys = new Set();
 
     raw.forEach(q => {
+      if (q.question_type === 'mcq_listen_word') {
+        const primaryWord = (q.correct_answer || '').split('/')[0].trim();
+        if (primaryWord && (!q.question_text || !q.question_text.includes(primaryWord))) {
+          const parts = (q.question_text || '').split('|||');
+          const optsPart = parts[1] ? '|||' + parts[1] : '';
+          q = { ...q, question_text: '🎧 ' + primaryWord + optsPart };
+        }
+      }
+
       if (dedupeTypes.has(q.question_type)) {
         const cleanPrompt = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim().toLowerCase();
         const key = `${q.question_type}:${cleanPrompt}`;
@@ -641,6 +650,13 @@ const QuizPlayer = (() => {
 
     if (displayQuestionText.startsWith('🎧 ')) {
       displayQuestionText = displayQuestionText.substring(2).trim();
+    }
+
+    if (q.question_type === 'mcq_listen_word') {
+      const primaryWord = (q.correct_answer || '').split('/')[0].trim();
+      if (primaryWord) {
+        displayQuestionText = primaryWord;
+      }
     }
 
     let langToSpeak = 'en';
@@ -2069,6 +2085,14 @@ const QuizPlayer = (() => {
       }
       if (displayQText.startsWith('🎧 ')) {
         displayQText = displayQText.substring(2).trim();
+      }
+
+      const resQType = (r.question && r.question.question_type) || r.questionType || '';
+      if (resQType === 'mcq_listen_word') {
+        const primaryWord = String((r.question && r.question.correct_answer) || r.correctAnswer || '').split('/')[0].trim();
+        if (primaryWord) {
+          displayQText = primaryWord;
+        }
       }
 
       const rawCorrectAnswer = String((r.question && r.question.correct_answer) || r.correctAnswer || '');

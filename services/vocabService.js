@@ -193,6 +193,13 @@ function generateQuestionsFromVocab(words) {
           generated.push({ question_text: '🎧 ' + cW + '|||' + JSON.stringify(opts), correct_answer: primaryMeaning, question_type: 'mcq_listen_meaning', ipa: cP });
         }
 
+        const excludeForWordWord = wordToWords.get(lowerW) || new Set([cW]);
+        const wrongWordsForWord = getDistractors(allWordsList, excludeForWordWord, 3);
+        if (wrongWordsForWord.length === 3) {
+          const opts = [cW, ...wrongWordsForWord].sort(() => 0.5 - Math.random());
+          generated.push({ question_text: '🎧 ' + cW + '|||' + JSON.stringify(opts), correct_answer: cW, question_type: 'mcq_listen_word', ipa: cP });
+        }
+
         if (cP && allIpasList.length >= 4) {
           const wrongIpasForWord = getDistractors(allIpasList, wordToIpas.get(lowerW) || new Set([cP]), 3);
           if (wrongIpasForWord.length === 3) {
@@ -223,7 +230,6 @@ function generateQuestionsFromVocab(words) {
         if (wrongWordsForMeaning.length === 3 && primaryWord) {
           const opts = [primaryWord, ...wrongWordsForMeaning].sort(() => 0.5 - Math.random());
           generated.push({ question_text: cM + '|||' + JSON.stringify(opts), correct_answer: primaryWord, question_type: 'mcq_meaning_word', ipa: cP });
-          generated.push({ question_text: '🎧 ' + cM + '|||' + JSON.stringify(opts), correct_answer: primaryWord, question_type: 'mcq_listen_word', ipa: cP });
         }
 
         if (cP && allIpasList.length >= 4) {
