@@ -76,9 +76,10 @@ const Components = (() => {
 
   // Render quiz table
   function renderQuizTable(quizzes, options = {}) {
-    const { showPlay = true, showEdit = true, showDelete = true } = options;
+    const { showPlay = true, showEdit = true, showDelete = true, showMoveGroup = false, emptyHTML = null } = options;
 
     if (!quizzes || quizzes.length === 0) {
+      if (emptyHTML) return emptyHTML;
       return `
         <div class="empty-state">
           <span class="empty-icon">📋</span>
@@ -96,12 +97,13 @@ const Components = (() => {
         year: 'numeric', month: 'short', day: 'numeric'
       });
 
-      const isPinned = q.is_pinned === 1 || q.code === 'WRONG0';
-      const pinnedBadge = isPinned ? `<span style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">📌 ${I18n.t('quiz.pinned')}</span>` : '';
+      const isPinned = q.is_pinned === 1 || q.code === 'WRONG0' || q.code === 'WRONGQ0';
+      const pinnedBadge = isPinned ? `<span style="display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">📌 ${I18n.t('quiz.pinned')}</span>` : '';
 
       let actions = '';
       if (showPlay) actions += `<button class="btn btn-sm btn-primary" onclick="App.playQuiz(${q.id})" title="${I18n.t('common.play')}">▶</button>`;
       if (showEdit) actions += `<button class="btn btn-sm btn-ghost" onclick="App.editQuiz(${q.id}, '${q.quiz_type || 'question'}')" title="${I18n.t('common.edit')}">✏️</button>`;
+      if (showMoveGroup && !isPinned) actions += `<button type="button" class="btn btn-sm btn-ghost" onclick="App.moveQuizToGroup(${q.id}, event)" title="${I18n.t('groups.moveQuiz')}">📁</button>`;
       actions += `<button type="button" class="btn btn-sm btn-ghost" title="${I18n.t('export.downloadExcel')}" onclick="App.exportQuiz(${q.id}, event)">📤</button>`;
       if (showDelete && !isPinned) actions += `<button class="btn btn-sm btn-danger" onclick="App.deleteQuiz(${q.id})" title="${I18n.t('common.delete')}">🗑</button>`;
 
@@ -113,11 +115,11 @@ const Components = (() => {
       const visibility = q.visibility || 'private';
       let visibilityBadge = '';
       if (visibility === 'private') {
-        visibilityBadge = `<span style="background: rgba(100, 116, 139, 0.15); color: var(--text-secondary); border: 1px solid var(--border-color); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">${I18n.t('privacy.private')}</span>`;
+        visibilityBadge = `<span style="display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; background: rgba(100, 116, 139, 0.15); color: var(--text-secondary); border: 1px solid var(--border-color); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">${I18n.t('privacy.private')}</span>`;
       } else if (visibility === 'unlisted') {
-        visibilityBadge = `<span style="background: rgba(59, 130, 246, 0.15); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">${I18n.t('privacy.unlisted')}</span>`;
+        visibilityBadge = `<span style="display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; background: rgba(59, 130, 246, 0.15); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">${I18n.t('privacy.unlisted')}</span>`;
       } else if (visibility === 'public') {
-        visibilityBadge = `<span style="background: rgba(34, 197, 94, 0.15); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">${I18n.t('privacy.public')}</span>`;
+        visibilityBadge = `<span style="display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; background: rgba(34, 197, 94, 0.15); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-left: 4px;">${I18n.t('privacy.public')}</span>`;
       }
 
       let codeCell = '';

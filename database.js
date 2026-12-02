@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
-const DB_PATH = path.join(__dirname, 'data', 'quiz.db');
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'quiz.db');
 
 // Ensure data directory exists
 const dataDir = path.join(__dirname, 'data');
@@ -49,11 +49,26 @@ async function initDatabase() {
     adminUser = queryOne('SELECT * FROM users WHERE username = ?', ['admin']);
   }
 
-  // 2. Quizzes Table
+  // 2. Quiz Groups Table
+  db.run(`
+    CREATE TABLE IF NOT EXISTS quiz_groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      mode TEXT DEFAULT 'all',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+
+  // 3. Quizzes Table
   db.run(`
     CREATE TABLE IF NOT EXISTS quizzes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER DEFAULT 1,
+      group_id INTEGER DEFAULT NULL,
       code TEXT UNIQUE NOT NULL,
       title TEXT NOT NULL,
       description TEXT DEFAULT '',
@@ -64,7 +79,8 @@ async function initDatabase() {
       is_pinned INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (group_id) REFERENCES quiz_groups(id) ON DELETE SET NULL
     )
   `);
 
@@ -75,13 +91,21 @@ async function initDatabase() {
   try { db.run("ALTER TABLE quizzes ADD COLUMN is_pinned INTEGER DEFAULT 0"); } catch (e) {}
   try { db.run("ALTER TABLE quizzes ADD COLUMN user_id INTEGER DEFAULT 1"); } catch (e) {}
   try { db.run("ALTER TABLE quizzes ADD COLUMN visibility TEXT DEFAULT 'private'"); } catch (e) {}
+  try { db.run("ALTER TABLE quizzes ADD COLUMN group_id INTEGER DEFAULT NULL"); } catch (e) {}
 
   // Update NULL user_id / NULL visibility for existing quizzes
   db.run("UPDATE quizzes SET user_id = 1 WHERE user_id IS NULL");
   db.run("UPDATE quizzes SET visibility = 'private' WHERE visibility IS NULL");
 
-  // Ensure Admin's "Các từ sai/hay quên" pinned quiz exists
-  ensureWrongQuizForUser(1);
+  // Ensure all users and groups have their pinned wrong-item quizzes
+  const existingUsers = queryAll('SELECT id FROM users');
+  for (const u of existingUsers) {
+    ensureWrongQuizForUser(u.id, false);
+  }
+  const existingGroups = queryAll('SELECT id FROM quiz_groups');
+  for (const g of existingGroups) {
+    ensureWrongQuizzesForGroup(g.id, false);
+  }
 
   // 3. Questions Table
   db.run(`
@@ -140,8 +164,10 @@ async function initDatabase() {
   `);
 
   // Create Indexes
+  db.run('CREATE INDEX IF NOT EXISTS idx_quiz_groups_user_id ON quiz_groups(user_id)');
   db.run('CREATE INDEX IF NOT EXISTS idx_quizzes_code ON quizzes(code)');
   db.run('CREATE INDEX IF NOT EXISTS idx_quizzes_user_id ON quizzes(user_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_quizzes_group_id ON quizzes(group_id)');
   db.run('CREATE INDEX IF NOT EXISTS idx_quizzes_visibility ON quizzes(visibility)');
   db.run('CREATE INDEX IF NOT EXISTS idx_questions_quiz_id ON questions(quiz_id)');
   db.run('CREATE INDEX IF NOT EXISTS idx_game_sessions_user ON game_sessions(user_id)');
@@ -151,18 +177,85 @@ async function initDatabase() {
   return db;
 }
 
-function ensureWrongQuizForUser(userId) {
+function ensureWrongQuiz(userId, quizType = 'vocabulary', groupId = null, shouldSave = true) {
   try {
-    const wrongQuiz = queryOne("SELECT id FROM quizzes WHERE user_id = ? AND (is_pinned = 1 OR code = ?)", [userId, `WRONG_${userId}`]);
-    if (!wrongQuiz) {
-      const code = userId === 1 ? 'WRONG0' : `WRONG_${userId}`;
-      db.run(
-        "INSERT INTO quizzes (user_id, code, title, description, quiz_type, is_pinned, visibility) VALUES (?, ?, 'Các từ sai/hay quên', 'Danh sách các từ vựng bạn đã trả lời sai hoặc bấm Không nhớ', 'vocabulary', 1, 'private')",
-        [userId, code]
+    const normalizedType = quizType === 'question' ? 'question' : 'vocabulary';
+    const normalizedGroupId = groupId ? Number(groupId) : null;
+
+    let existing = null;
+    if (normalizedGroupId) {
+      existing = queryOne(
+        "SELECT * FROM quizzes WHERE user_id = ? AND group_id = ? AND quiz_type = ? AND is_pinned = 1",
+        [userId, normalizedGroupId, normalizedType]
       );
+    } else {
+      existing = queryOne(
+        "SELECT * FROM quizzes WHERE user_id = ? AND group_id IS NULL AND quiz_type = ? AND is_pinned = 1",
+        [userId, normalizedType]
+      );
+      if (!existing && normalizedType === 'vocabulary') {
+        const legacyCode = userId === 1 ? 'WRONG0' : `WRONG_${userId}`;
+        existing = queryOne("SELECT * FROM quizzes WHERE user_id = ? AND code = ?", [userId, legacyCode]);
+        if (existing) {
+          db.run("UPDATE quizzes SET is_pinned = 1, group_id = NULL WHERE id = ?", [existing.id]);
+          if (shouldSave) saveDatabase();
+        }
+      }
     }
+
+    if (existing) return existing;
+
+    let code;
+    if (normalizedGroupId) {
+      code = normalizedType === 'question' ? `WRONGQG_${normalizedGroupId}` : `WRONGVG_${normalizedGroupId}`;
+    } else if (normalizedType === 'question') {
+      code = userId === 1 ? 'WRONGQ0' : `WRONGQ_${userId}`;
+    } else {
+      code = userId === 1 ? 'WRONG0' : `WRONG_${userId}`;
+    }
+
+    const codeConflict = queryOne('SELECT id FROM quizzes WHERE code = ?', [code]);
+    if (codeConflict) {
+      code = generateUniqueCode();
+    }
+
+    const title = normalizedType === 'question' ? 'Câu hay làm sai' : 'Các từ sai/hay quên';
+    const description = normalizedType === 'question'
+      ? 'Danh sách các câu hỏi bạn đã trả lời sai hoặc bấm Không nhớ'
+      : 'Danh sách các từ vựng bạn đã trả lời sai hoặc bấm Không nhớ';
+
+    db.run(
+      "INSERT INTO quizzes (user_id, group_id, code, title, description, quiz_type, is_pinned, visibility) VALUES (?, ?, ?, ?, ?, ?, 1, 'private')",
+      [userId, normalizedGroupId, code, title, description, normalizedType]
+    );
+    const created = queryOne("SELECT * FROM quizzes WHERE code = ?", [code]);
+    if (shouldSave) saveDatabase();
+    return created;
   } catch (e) {
-    console.error(`Error ensuring wrong quiz for user ${userId}:`, e);
+    console.error(`Error ensuring wrong quiz (${quizType}, group=${groupId}) for user ${userId}:`, e);
+    return null;
+  }
+}
+
+function ensureWrongQuizForUser(userId, shouldSave = true) {
+  ensureWrongQuiz(userId, 'vocabulary', null, false);
+  ensureWrongQuiz(userId, 'question', null, false);
+  if (shouldSave) saveDatabase();
+}
+
+function ensureWrongQuizzesForGroup(groupId, shouldSave = true) {
+  try {
+    const group = queryOne('SELECT * FROM quiz_groups WHERE id = ?', [groupId]);
+    if (!group) return;
+    if (group.mode === 'all' || group.mode === 'question') {
+      ensureWrongQuiz(group.user_id, 'question', group.id, false);
+    }
+    if (group.mode === 'all' || group.mode === 'vocabulary') {
+      ensureWrongQuiz(group.user_id, 'vocabulary', group.id, false);
+    }
+    if (shouldSave) saveDatabase();
+  } catch (e) {
+    console.error(`Error ensuring wrong quizzes for group ${groupId}:`, e);
   }
 }
 
@@ -221,7 +314,7 @@ const users = {
     const user = queryOne('SELECT id, username FROM users WHERE username = ?', [username]);
     saveDatabase();
     if (user) {
-      ensureWrongQuizForUser(user.id);
+      ensureWrongQuizForUser(user.id, true);
     }
     return user;
   },
@@ -260,6 +353,134 @@ const users = {
   }
 };
 
+function resolveValidGroupId(userId, groupId, quizType = null) {
+  if (groupId === null || groupId === undefined || groupId === '' || groupId === 'null') return null;
+  const parsedId = Number(groupId);
+  if (!Number.isInteger(parsedId) || parsedId <= 0) return null;
+  const group = queryOne('SELECT * FROM quiz_groups WHERE id = ? AND user_id = ?', [parsedId, userId]);
+  if (!group) return null;
+
+  if (quizType && group.mode !== 'all' && group.mode !== quizType) {
+    db.run("UPDATE quiz_groups SET mode = 'all', updated_at = CURRENT_TIMESTAMP WHERE id = ?", [parsedId]);
+    ensureWrongQuizzesForGroup(parsedId, false);
+  }
+  return parsedId;
+}
+
+// Quiz Groups CRUD
+const quizGroups = {
+  getAllForUser(userId) {
+    return queryAll(`
+      SELECT g.*,
+             (SELECT COUNT(*) FROM quizzes q WHERE q.group_id = g.id AND q.user_id = g.user_id AND q.is_pinned = 0 AND q.quiz_type = 'question') as question_quiz_count,
+             (SELECT COUNT(*) FROM quizzes q WHERE q.group_id = g.id AND q.user_id = g.user_id AND q.is_pinned = 0 AND q.quiz_type = 'vocabulary') as vocab_quiz_count,
+             (SELECT COUNT(*) FROM quizzes q WHERE q.group_id = g.id AND q.user_id = g.user_id AND q.is_pinned = 0) as total_quiz_count
+      FROM quiz_groups g
+      WHERE g.user_id = ?
+      ORDER BY g.created_at DESC, g.id DESC
+    `, [userId]);
+  },
+
+  getById(id) {
+    return queryOne('SELECT * FROM quiz_groups WHERE id = ?', [id]);
+  },
+
+  create(userId, name, description = '', mode = 'all') {
+    const cleanMode = ['all', 'question', 'vocabulary'].includes(mode) ? mode : 'all';
+    db.run(
+      'INSERT INTO quiz_groups (user_id, name, description, mode) VALUES (?, ?, ?, ?)',
+      [userId, name, description, cleanMode]
+    );
+    const result = queryOne('SELECT last_insert_rowid() as id');
+    const groupId = result ? result.id : null;
+    if (groupId) {
+      ensureWrongQuizzesForGroup(groupId, false);
+    }
+    saveDatabase();
+    return groupId ? this.getById(groupId) : null;
+  },
+
+  update(id, userId, name, description = '', mode = 'all') {
+    const existing = queryOne('SELECT * FROM quiz_groups WHERE id = ? AND user_id = ?', [id, userId]);
+    if (!existing) return null;
+    const cleanMode = ['all', 'question', 'vocabulary'].includes(mode) ? mode : existing.mode;
+    db.run(
+      'UPDATE quiz_groups SET name = ?, description = ?, mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?',
+      [name, description, cleanMode, id, userId]
+    );
+    ensureWrongQuizzesForGroup(id, false);
+    saveDatabase();
+    return this.getById(id);
+  },
+
+  delete(id, userId) {
+    const existing = queryOne('SELECT * FROM quiz_groups WHERE id = ? AND user_id = ?', [id, userId]);
+    if (!existing) return false;
+
+    db.run('UPDATE quizzes SET group_id = NULL WHERE group_id = ? AND user_id = ? AND is_pinned = 0', [id, userId]);
+
+    const pinnedQuizzes = queryAll('SELECT id FROM quizzes WHERE group_id = ? AND user_id = ? AND is_pinned = 1', [id, userId]);
+    for (const pq of pinnedQuizzes) {
+      db.run('DELETE FROM questions WHERE quiz_id = ?', [pq.id]);
+      db.run('DELETE FROM game_sessions WHERE quiz_id = ?', [pq.id]);
+      db.run('DELETE FROM quizzes WHERE id = ?', [pq.id]);
+    }
+
+    db.run('DELETE FROM quiz_groups WHERE id = ? AND user_id = ?', [id, userId]);
+    saveDatabase();
+    return true;
+  },
+
+  addQuizzes(groupId, userId, quizIds = []) {
+    const group = queryOne('SELECT * FROM quiz_groups WHERE id = ? AND user_id = ?', [groupId, userId]);
+    if (!group) return null;
+
+    const ids = Array.isArray(quizIds) ? quizIds.map(Number).filter(n => Number.isInteger(n) && n > 0) : [];
+    let needsAllMode = false;
+
+    for (const qId of ids) {
+      const quiz = queryOne('SELECT id, quiz_type, is_pinned FROM quizzes WHERE id = ? AND user_id = ?', [qId, userId]);
+      if (quiz && quiz.is_pinned !== 1) {
+        db.run('UPDATE quizzes SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?', [groupId, qId, userId]);
+        if (group.mode !== 'all' && group.mode !== (quiz.quiz_type || 'question')) {
+          needsAllMode = true;
+        }
+      }
+    }
+
+    if (needsAllMode) {
+      db.run("UPDATE quiz_groups SET mode = 'all', updated_at = CURRENT_TIMESTAMP WHERE id = ?", [groupId]);
+    }
+    ensureWrongQuizzesForGroup(groupId, false);
+    saveDatabase();
+    return this.getById(groupId);
+  },
+
+  syncQuizzes(groupId, userId, quizIds = [], quizTypeFilter = null) {
+    const group = queryOne('SELECT * FROM quiz_groups WHERE id = ? AND user_id = ?', [groupId, userId]);
+    if (!group) return null;
+
+    const targetIds = new Set(
+      (Array.isArray(quizIds) ? quizIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0)
+    );
+
+    const currentInGroup = queryAll(
+      quizTypeFilter
+        ? 'SELECT id FROM quizzes WHERE group_id = ? AND user_id = ? AND is_pinned = 0 AND quiz_type = ?'
+        : 'SELECT id FROM quizzes WHERE group_id = ? AND user_id = ? AND is_pinned = 0',
+      quizTypeFilter ? [groupId, userId, quizTypeFilter] : [groupId, userId]
+    );
+
+    for (const q of currentInGroup) {
+      if (!targetIds.has(q.id)) {
+        db.run('UPDATE quizzes SET group_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?', [q.id, userId]);
+      }
+    }
+
+    return this.addQuizzes(groupId, userId, Array.from(targetIds));
+  }
+};
+
 // Quiz CRUD
 const quizzes = {
   getAll() {
@@ -268,9 +489,11 @@ const quizzes = {
 
   getAllForUser(userId) {
     return queryAll(`
-      SELECT q.*, 
+      SELECT q.*,
+             g.name as group_name,
              (SELECT COUNT(*) FROM questions qu WHERE qu.quiz_id = q.id) as question_count 
-      FROM quizzes q 
+      FROM quizzes q
+      LEFT JOIN quiz_groups g ON q.group_id = g.id
       WHERE q.user_id = ? 
       ORDER BY q.is_pinned DESC, q.created_at DESC
     `, [userId]);
@@ -319,10 +542,11 @@ const quizzes = {
     return quiz;
   },
 
-  create(userId, code, title, description, quizType = 'question', vocabLang = null, meaningLang = null, visibility = 'private') {
+  create(userId, code, title, description, quizType = 'question', vocabLang = null, meaningLang = null, visibility = 'private', groupId = null) {
+    const validGroupId = resolveValidGroupId(userId, groupId, quizType);
     db.run(
-      'INSERT INTO quizzes (user_id, code, title, description, quiz_type, vocab_lang, meaning_lang, visibility) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [userId, code, title, description, quizType, vocabLang, meaningLang, visibility]
+      'INSERT INTO quizzes (user_id, group_id, code, title, description, quiz_type, vocab_lang, meaning_lang, visibility) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [userId, validGroupId, code, title, description, quizType, vocabLang, meaningLang, visibility]
     );
     const result = queryOne('SELECT last_insert_rowid() as id');
     const insertedId = result ? result.id : null;
@@ -334,17 +558,40 @@ const quizzes = {
     return insertedId;
   },
 
-  update(id, userId, title, description, quizType = 'question', vocabLang = null, meaningLang = null, visibility = 'private') {
+  update(id, userId, title, description, quizType = 'question', vocabLang = null, meaningLang = null, visibility = 'private', groupId = undefined) {
+    const existing = queryOne('SELECT * FROM quizzes WHERE id = ? AND user_id = ?', [id, userId]);
+    if (!existing) return;
+
+    let nextGroupId = existing.group_id || null;
+    let nextVisibility = visibility;
+    if (existing.is_pinned === 1) {
+      nextGroupId = existing.group_id || null;
+      nextVisibility = existing.visibility || 'private';
+    } else if (groupId !== undefined) {
+      nextGroupId = resolveValidGroupId(userId, groupId, quizType || existing.quiz_type);
+    }
+
     runSql(
-      'UPDATE quizzes SET title = ?, description = ?, quiz_type = ?, vocab_lang = ?, meaning_lang = ?, visibility = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?',
-      [title, description, quizType, vocabLang, meaningLang, visibility, id, userId]
+      'UPDATE quizzes SET title = ?, description = ?, quiz_type = ?, vocab_lang = ?, meaning_lang = ?, visibility = ?, group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?',
+      [title, description, quizType, vocabLang, meaningLang, nextVisibility, nextGroupId, id, userId]
     );
   },
 
+  setGroup(id, userId, groupId = null) {
+    const existing = queryOne('SELECT * FROM quizzes WHERE id = ? AND user_id = ?', [id, userId]);
+    if (!existing || existing.is_pinned === 1) return null;
+    const validGroupId = resolveValidGroupId(userId, groupId, existing.quiz_type);
+    runSql(
+      'UPDATE quizzes SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?',
+      [validGroupId, id, userId]
+    );
+    return this.getById(id);
+  },
+
   delete(id, userId) {
-    // Check ownership
-    const quiz = queryOne('SELECT id FROM quizzes WHERE id = ? AND user_id = ?', [id, userId]);
-    if (!quiz) return false;
+    // Check ownership and prevent deleting pinned wrong-item quizzes directly
+    const quiz = queryOne('SELECT id, is_pinned FROM quizzes WHERE id = ? AND user_id = ?', [id, userId]);
+    if (!quiz || quiz.is_pinned === 1) return false;
     
     runSql('DELETE FROM questions WHERE quiz_id = ?', [id]);
     runSql('DELETE FROM game_sessions WHERE quiz_id = ?', [id]);
@@ -440,9 +687,10 @@ function bulkInsertQuestions(quizId, questionList) {
 const sessions = {
   getByUserGroupedByQuiz(userId) {
     const rows = queryAll(`
-      SELECT s.*, q.title as quiz_title, q.quiz_type, q.vocab_lang, q.meaning_lang, q.code as quiz_code
+      SELECT s.*, q.title as quiz_title, q.quiz_type, q.vocab_lang, q.meaning_lang, q.code as quiz_code, q.group_id, g.name as group_name
       FROM game_sessions s
       JOIN quizzes q ON s.quiz_id = q.id
+      LEFT JOIN quiz_groups g ON q.group_id = g.id
       WHERE s.user_id = ?
       ORDER BY s.updated_at DESC
     `, [userId]);
@@ -458,6 +706,8 @@ const sessions = {
           quiz_type: r.quiz_type,
           vocab_lang: r.vocab_lang,
           meaning_lang: r.meaning_lang,
+          group_id: r.group_id || null,
+          group_name: r.group_name || null,
           sessions: []
         });
       }
@@ -580,11 +830,14 @@ module.exports = {
   initDatabase,
   generateUniqueCode,
   users,
+  groups: quizGroups,
   quizzes,
   questions,
   sessions,
   settings: userSettings,
   userSessions,
   bulkInsertQuestions,
-  ensureWrongQuizForUser
+  ensureWrongQuiz,
+  ensureWrongQuizForUser,
+  ensureWrongQuizzesForGroup
 };

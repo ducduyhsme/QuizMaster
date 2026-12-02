@@ -111,6 +111,25 @@ const Utils = (() => {
     return parts.length > 1 ? parts.join(' / ') : safe;
   }
 
+  /**
+   * Parse a Fetch JSON response safely, surfacing clear errors if HTML/text is returned.
+   */
+  async function parseJsonResponse(res) {
+    const text = await res.text();
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch (_) {
+      const trimmed = text.trim();
+      if (trimmed.startsWith('<') || /<!doctype|<html/i.test(trimmed)) {
+        throw new Error(
+          `Server trả về HTML thay vì JSON (HTTP ${res.status}). Hãy tắt cửa sổ QuizMaster Server cũ, chạy lại Start-QuizMaster.bat (node server.js) rồi tải lại trang.`
+        );
+      }
+      throw new Error(`Phản hồi không hợp lệ từ server (HTTP ${res.status})`);
+    }
+  }
+
   return {
     getCurrentUserObj,
     getCurrentUserId,
@@ -120,7 +139,8 @@ const Utils = (() => {
     parseMcqQuestionText,
     isSingleSlashedExpression,
     splitAlternativeAnswers,
-    formatAnswerForDisplay
+    formatAnswerForDisplay,
+    parseJsonResponse
   };
 })();
 

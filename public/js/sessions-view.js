@@ -186,6 +186,9 @@ const SessionsView = (() => {
         const modeBadgeHTML = isVocab
           ? `<span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #a855f7; border: 1px solid rgba(168, 85, 247, 0.3); padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 700; margin-left: 8px;">${I18n.t('sessions.modeVocab')}</span>`
           : `<span class="badge" style="background: rgba(34, 197, 94, 0.15); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.3); padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 700; margin-left: 8px;">${I18n.t('sessions.modeQuestion')}</span>`;
+        const groupBadgeHTML = g.group_name
+          ? `<span class="group-name-badge">📁 ${Components.escapeHtml(g.group_name)}</span>`
+          : '';
 
         // Collect all distinct session qtypes for this quiz from server & localStorage
         const sessionsMap = new Map();
@@ -299,6 +302,7 @@ const SessionsView = (() => {
                       ${quizTitle}
                     </h3>
                     ${modeBadgeHTML}
+                    ${groupBadgeHTML}
                   </div>
                   <div style="font-size: 13px; color: var(--text-secondary); margin-top: 2px;">
                     ${I18n.t('sessions.totalInQuiz', { count: allSessions.length })}

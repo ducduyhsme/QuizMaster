@@ -8,6 +8,7 @@ const PlayerState = (() => {
   let currentIndex = 0;
   let results = [];
   let questionStates = [];
+  let everWrongItems = [];
   let currentRetries = 0;
   let answered = false;
   let lastAnswerTime = 0;
@@ -31,6 +32,7 @@ const PlayerState = (() => {
     questionsQueue = [];
     results = [];
     questionStates = [];
+    everWrongItems = [];
     usedAnswers = {};
     selectedQuestionType = 'all';
     flashcardFlipped = false;
@@ -93,6 +95,7 @@ const PlayerState = (() => {
         selectedQuestionType: effectiveQtype,
         results: lightweightResults,
         questionStates: lightweightStates,
+        everWrongItems: everWrongItems.map(item => ({ ...item })),
         usedAnswers,
         updatedAt: Date.now()
       };
@@ -197,6 +200,7 @@ const PlayerState = (() => {
           retries: r.retries
         })),
         questionStates: qtypeStates.map(s => ({ ...s })),
+        everWrongItems: everWrongItems.filter(item => !item.questionType || item.questionType === qtype).map(item => ({ ...item })),
         usedAnswers,
         updatedAt: Date.now()
       };
@@ -255,6 +259,7 @@ const PlayerState = (() => {
           retries: r.retries
         })),
         questionStates: questionStates.map(s => ({ ...s })),
+        everWrongItems: everWrongItems.map(item => ({ ...item })),
         usedAnswers,
         updatedAt: Date.now()
       };
@@ -384,6 +389,9 @@ const PlayerState = (() => {
                 localStorage.removeItem(allKey);
               } else {
                 parsed.results = cleaned;
+                if (Array.isArray(parsed.everWrongItems)) {
+                  parsed.everWrongItems = parsed.everWrongItems.filter(it => !it.questionType || it.questionType !== effectiveQtype);
+                }
                 parsed.currentIndex = Math.min(cleaned.length, parsed.currentIndex || 0);
                 localStorage.setItem(allKey, JSON.stringify(parsed));
               }
@@ -399,10 +407,12 @@ const PlayerState = (() => {
         questionsQueue = [];
         results = [];
         questionStates = [];
+        everWrongItems = [];
         usedAnswers = {};
       } else {
         results = results.filter(r => (r.questionType || r.question_type || r.question?.question_type) !== effectiveQtype);
         questionStates = questionStates.filter(s => s.questionType !== effectiveQtype);
+        everWrongItems = everWrongItems.filter(item => item.questionType !== effectiveQtype);
       }
     }
 
@@ -607,20 +617,200 @@ const PlayerState = (() => {
     });
   }
 
-  function addWrongWord(word, meaning, ipa) {
+  function isPinnedWrongQuiz(quiz) {
+    if (!quiz) return false;
+    const code = String(quiz.code || '');
+    return quiz.is_pinned === 1 || code === 'WRONG0' || code === 'WRONGQ0' || code.startsWith('WRONG_') || code.startsWith('WRONGQ_') || code.startsWith('WRONGQG_') || code.startsWith('WRONGVG_');
+  }
+
+  function addWrongWord(word, meaning, ipa, sourceQuizId = null) {
     if (!word || !meaning) return;
-    if (currentQuiz && (currentQuiz.code === 'WRONG0' || currentQuiz.is_pinned === 1 || currentQuiz.title === 'Các từ sai/hay quên')) {
+    if (isPinnedWrongQuiz(currentQuiz)) {
       return;
     }
+    const quizId = sourceQuizId || (currentQuiz ? currentQuiz.id : null);
     fetch('/api/quizzes/wrong-words/add', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ word, meaning, ipa })
+      body: JSON.stringify({ quizId, word, meaning, ipa })
     }).then(res => res.json()).then(() => {
       cachedPlayQuizzes = null;
     }).catch(err => {
       console.warn('Could not save wrong word:', err);
     });
+  }
+
+  function addWrongQuestion(question, sourceQuizId = null) {
+    if (!question) return;
+    if (isPinnedWrongQuiz(currentQuiz)) {
+      return;
+    }
+    const src = question._origQuestion || question;
+    const question_text = String(src.question_text || '').trim();
+    const correct_answer = String(src.correct_answer || '').trim();
+    if (!question_text || !correct_answer) return;
+
+    const quizId = sourceQuizId || (currentQuiz ? currentQuiz.id : null);
+    fetch('/api/quizzes/wrong-questions/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        quizId,
+        question_text,
+        correct_answer,
+        question_type: src.question_type || 'fill',
+        image_path: src.image_path || null,
+        audio_path: src.audio_path || null,
+        ipa: src.ipa || null
+      })
+    }).then(res => res.json()).then(() => {
+      cachedPlayQuizzes = null;
+    }).catch(err => {
+      console.warn('Could not save wrong question:', err);
+    });
+  }
+
+  function buildWrongItemSnapshot(q) {
+    if (!q) return null;
+    const norm = (str) => window.Utils
+      ? Utils.normalizeText(str)
+      : String(str || '').trim().toLowerCase().normalize('NFC').replace(/\u2212/g, '-').replace(/\s+/g, ' ');
+    const isVocab = Boolean(currentQuiz && currentQuiz.quiz_type === 'vocabulary');
+
+    if (isVocab) {
+      let word = q._word || q.word || '';
+      let meaning = q._meaning || q.meaning || '';
+      let ipa = q._ipa !== undefined ? q._ipa : (q.ipa || '');
+
+      if ((!word || !meaning) && Array.isArray(allVocabQuestions) && allVocabQuestions.length > 0) {
+        const matched = allVocabQuestions.find(vq =>
+          (q.id && vq.id && String(vq.id) === String(q.id) && vq.question_type === q.question_type) ||
+          (q.question_text && vq.question_text === q.question_text && vq.question_type === q.question_type)
+        );
+        if (matched) {
+          word = word || matched._word || '';
+          meaning = meaning || matched._meaning || '';
+          ipa = ipa || matched._ipa || matched.ipa || '';
+        }
+      }
+
+      const cleanWord = String(word).replace(/^🎧\s*/, '').split('|||')[0].trim();
+      const cleanMeaning = String(meaning).split('|||')[0].trim();
+      const cleanIpa = String(ipa || '').trim();
+      if (!cleanWord || !cleanMeaning) return null;
+
+      return {
+        key: `v:${norm(cleanWord)}:::${norm(cleanMeaning)}`,
+        isVocab: true,
+        word: cleanWord,
+        meaning: cleanMeaning,
+        ipa: cleanIpa,
+        questionId: q.id || null,
+        questionType: q.question_type || 'fill_word_meaning'
+      };
+    }
+
+    let src = null;
+    if (currentQuiz && Array.isArray(currentQuiz.questions) && q.id) {
+      src = currentQuiz.questions.find(orig => orig.id && String(orig.id) === String(q.id)) || null;
+    }
+    if (!src) src = q._origQuestion || q;
+
+    const question_text = String(src.question_text || q.question_text || '').trim();
+    const correct_answer = String(src.correct_answer || q.correct_answer || '').trim();
+    const question_type = src.question_type || q.question_type || 'fill';
+    if (!question_text || !correct_answer) return null;
+
+    const stableId = src.id || q.id || null;
+    const key = stableId
+      ? `id:${stableId}`
+      : `q:${norm(question_text)}|||${norm(correct_answer)}|||${question_type}`;
+
+    return {
+      key,
+      isVocab: false,
+      id: stableId,
+      question_text,
+      correct_answer,
+      question_type,
+      image_path: src.image_path || null,
+      audio_path: src.audio_path || null,
+      ipa: src.ipa || null
+    };
+  }
+
+  function recordWrongAttempt(q) {
+    const snap = buildWrongItemSnapshot(q);
+    if (!snap) return;
+    if (!everWrongItems.some(item => item.key === snap.key)) {
+      everWrongItems.push(snap);
+    }
+  }
+
+  function getWrongItemsForNewQuiz() {
+    const isVocab = Boolean(currentQuiz && currentQuiz.quiz_type === 'vocabulary');
+    const itemMap = new Map();
+
+    everWrongItems.forEach(item => {
+      if (!item) return;
+      if (isVocab && item.isVocab && item.word && item.meaning) {
+        if (!itemMap.has(item.key)) {
+          itemMap.set(item.key, {
+            word: item.word,
+            meaning: item.meaning,
+            ipa: item.ipa || ''
+          });
+        }
+      } else if (!isVocab && !item.isVocab && item.question_text && item.correct_answer) {
+        if (!itemMap.has(item.key)) {
+          itemMap.set(item.key, {
+            question_text: item.question_text,
+            correct_answer: item.correct_answer,
+            question_type: item.question_type || 'fill',
+            image_path: item.image_path || null,
+            audio_path: item.audio_path || null,
+            ipa: item.ipa || null
+          });
+        }
+      }
+    });
+
+    (results || []).forEach(r => {
+      if (!r) return;
+      const failedAtLeastOnce = !r.isCorrect || (r.retries || 0) > 0;
+      if (!failedAtLeastOnce) return;
+
+      const candidate = r.question || {
+        id: r.questionId,
+        question_text: r.questionText,
+        question_type: r.questionType,
+        correct_answer: r.correctAnswer
+      };
+      const snap = buildWrongItemSnapshot(candidate);
+      if (!snap || snap.isVocab !== isVocab || itemMap.has(snap.key)) return;
+
+      if (snap.isVocab) {
+        itemMap.set(snap.key, {
+          word: snap.word,
+          meaning: snap.meaning,
+          ipa: snap.ipa || ''
+        });
+      } else {
+        itemMap.set(snap.key, {
+          question_text: snap.question_text,
+          correct_answer: snap.correct_answer,
+          question_type: snap.question_type || 'fill',
+          image_path: snap.image_path || null,
+          audio_path: snap.audio_path || null,
+          ipa: snap.ipa || null
+        });
+      }
+    });
+
+    return {
+      isVocab,
+      items: Array.from(itemMap.values())
+    };
   }
 
   // Lifecycle listeners
@@ -642,6 +832,8 @@ const PlayerState = (() => {
     set results(v) { results = v; },
     get questionStates() { return questionStates; },
     set questionStates(v) { questionStates = v; },
+    get everWrongItems() { return everWrongItems; },
+    set everWrongItems(v) { everWrongItems = Array.isArray(v) ? v : []; },
     get currentRetries() { return currentRetries; },
     set currentRetries(v) { currentRetries = v; },
     get answered() { return answered; },
@@ -687,7 +879,10 @@ const PlayerState = (() => {
     setQuestionState,
     getUsedAnswersKey,
     attachWordMetadataToQuestions,
-    addWrongWord
+    addWrongWord,
+    addWrongQuestion,
+    recordWrongAttempt,
+    getWrongItemsForNewQuiz
   };
 })();
 

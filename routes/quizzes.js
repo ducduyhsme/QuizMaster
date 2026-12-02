@@ -1,5 +1,5 @@
 const express = require('express');
-const { quizzes, questions, bulkInsertQuestions, ensureWrongQuizForUser } = require('../database');
+const { quizzes, questions, bulkInsertQuestions, ensureWrongQuiz, ensureWrongQuizForUser } = require('../database');
 const { generateQuestionsFromVocab, ensureVocabQuizUpToDate } = require('../services/vocabService');
 const { requireAuth } = require('../middleware/auth');
 
@@ -47,10 +47,25 @@ router.get('/:id', (req, res) => {
 
 router.post('/', requireAuth, (req, res) => {
   try {
-    const { title, description, visibility = 'private' } = req.body;
+    const { title, description, visibility = 'private', group_id = null, questions: initialQuestions } = req.body;
     if (!title) return res.status(400).json({ error: 'Title is required' });
     const code = require('../database').generateUniqueCode();
-    const quizId = quizzes.create(req.user.userId, code, title, description || '', 'question', null, null, visibility);
+    const quizId = quizzes.create(req.user.userId, code, title, description || '', 'question', null, null, visibility, group_id);
+    if (Array.isArray(initialQuestions) && initialQuestions.length > 0) {
+      const sanitized = initialQuestions
+        .filter(q => q && String(q.question_text || '').trim() && String(q.correct_answer || '').trim())
+        .map(q => ({
+          question_text: String(q.question_text).trim(),
+          correct_answer: String(q.correct_answer).trim(),
+          image_path: q.image_path || null,
+          audio_path: q.audio_path || null,
+          ipa: q.ipa || null,
+          question_type: q.question_type || 'fill'
+        }));
+      if (sanitized.length > 0) {
+        bulkInsertQuestions(quizId, sanitized);
+      }
+    }
     const quiz = quizzes.getById(quizId);
     res.status(201).json(quiz);
   } catch (err) {
@@ -61,14 +76,32 @@ router.post('/', requireAuth, (req, res) => {
 router.put('/:id', requireAuth, (req, res) => {
   try {
     const quizId = parseInt(req.params.id);
-    const { title, description, visibility = 'private' } = req.body;
+    const { title, description, visibility = 'private', group_id } = req.body;
     const existing = quizzes.getById(quizId);
     if (!existing || Number(existing.user_id) !== Number(req.user.userId)) {
       return res.status(403).json({ error: 'Bạn không có quyền sửa Quiz này' });
     }
 
-    quizzes.update(quizId, req.user.userId, title || existing.title, description ?? existing.description, existing.quiz_type, existing.vocab_lang, existing.meaning_lang, visibility);
+    quizzes.update(quizId, req.user.userId, title || existing.title, description ?? existing.description, existing.quiz_type, existing.vocab_lang, existing.meaning_lang, visibility, group_id);
     const updated = quizzes.getById(quizId);
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/:id/group', requireAuth, (req, res) => {
+  try {
+    const quizId = parseInt(req.params.id, 10);
+    const { group_id = null } = req.body;
+    const existing = quizzes.getById(quizId);
+    if (!existing || Number(existing.user_id) !== Number(req.user.userId)) {
+      return res.status(403).json({ error: 'Bạn không có quyền sửa Quiz này' });
+    }
+    if (existing.is_pinned === 1) {
+      return res.status(400).json({ error: 'Không thể di chuyển bộ câu sai mặc định' });
+    }
+    const updated = quizzes.setGroup(quizId, req.user.userId, group_id);
     res.json(updated);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -90,12 +123,12 @@ router.delete('/:id', requireAuth, (req, res) => {
 
 router.post('/vocabulary', requireAuth, (req, res) => {
   try {
-    const { title, description, vocab_lang, meaning_lang, words, visibility = 'private' } = req.body;
+    const { title, description, vocab_lang, meaning_lang, words, visibility = 'private', group_id = null } = req.body;
     if (!title || !words || !words.length) {
       return res.status(400).json({ error: 'Title and words are required' });
     }
     const code = require('../database').generateUniqueCode();
-    const quizId = quizzes.create(req.user.userId, code, title, description || '', 'vocabulary', vocab_lang, meaning_lang, visibility);
+    const quizId = quizzes.create(req.user.userId, code, title, description || '', 'vocabulary', vocab_lang, meaning_lang, visibility, group_id);
     
     const generatedQuestions = generateQuestionsFromVocab(words);
     bulkInsertQuestions(quizId, generatedQuestions);
@@ -110,13 +143,13 @@ router.post('/vocabulary', requireAuth, (req, res) => {
 router.put('/:id/vocabulary', requireAuth, (req, res) => {
   try {
     const quizId = parseInt(req.params.id);
-    const { title, description, vocab_lang, meaning_lang, words, visibility = 'private' } = req.body;
+    const { title, description, vocab_lang, meaning_lang, words, visibility = 'private', group_id } = req.body;
     const quiz = quizzes.getById(quizId);
     if (!quiz || Number(quiz.user_id) !== Number(req.user.userId)) {
       return res.status(403).json({ error: 'Bạn không có quyền sửa Quiz này' });
     }
     
-    quizzes.update(quizId, req.user.userId, title || quiz.title, description ?? quiz.description, 'vocabulary', vocab_lang, meaning_lang, visibility);
+    quizzes.update(quizId, req.user.userId, title || quiz.title, description ?? quiz.description, 'vocabulary', vocab_lang, meaning_lang, visibility, group_id);
     
     questions.deleteByQuizId(quizId);
     
@@ -134,7 +167,7 @@ router.put('/:id/vocabulary', requireAuth, (req, res) => {
 
 router.post('/wrong-words/add', requireAuth, (req, res) => {
   try {
-    const { word, meaning, ipa } = req.body;
+    const { quizId, word, meaning, ipa } = req.body;
     if (!word || !meaning) {
       return res.status(400).json({ error: 'Word and meaning are required' });
     }
@@ -147,10 +180,15 @@ router.post('/wrong-words/add', requireAuth, (req, res) => {
       return res.status(400).json({ error: 'Word and meaning cannot be empty' });
     }
 
-    ensureWrongQuizForUser(req.user.userId);
-    const userQuizzes = quizzes.getAllForUser(req.user.userId);
-    let wrongQuiz = userQuizzes.find(q => q.is_pinned === 1 || q.title === 'Các từ sai/hay quên');
+    let targetGroupId = null;
+    if (quizId) {
+      const sourceQuiz = quizzes.getById(parseInt(quizId, 10));
+      if (sourceQuiz && Number(sourceQuiz.user_id) === Number(req.user.userId) && sourceQuiz.group_id) {
+        targetGroupId = sourceQuiz.group_id;
+      }
+    }
 
+    const wrongQuiz = ensureWrongQuiz(req.user.userId, 'vocabulary', targetGroupId, true);
     if (!wrongQuiz) {
       return res.status(500).json({ error: 'Could not find wrong words quiz' });
     }
@@ -193,10 +231,78 @@ router.post('/wrong-words/add', requireAuth, (req, res) => {
       const newQuestions = generateQuestionsFromVocab(allWords);
       questions.deleteByQuizId(wrongQuiz.id);
       bulkInsertQuestions(wrongQuiz.id, newQuestions);
-      return res.json({ success: true, added: true, wordCount: allWords.length });
+      return res.json({ success: true, added: true, wordCount: allWords.length, wrongQuizId: wrongQuiz.id });
     }
 
-    return res.json({ success: true, added: false, wordCount: wordMap.size });
+    return res.json({ success: true, added: false, wordCount: wordMap.size, wrongQuizId: wrongQuiz.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/wrong-questions/add', requireAuth, (req, res) => {
+  try {
+    const {
+      quizId,
+      question_text,
+      correct_answer,
+      question_type = 'fill',
+      image_path = null,
+      audio_path = null,
+      ipa = null
+    } = req.body;
+
+    const cleanQText = String(question_text || '').trim();
+    const cleanCAns = String(correct_answer || '').trim();
+    const cleanQType = String(question_type || 'fill').trim() || 'fill';
+
+    if (!cleanQText || !cleanCAns) {
+      return res.status(400).json({ error: 'Question text and correct answer are required' });
+    }
+
+    let targetGroupId = null;
+    if (quizId) {
+      const sourceQuiz = quizzes.getById(parseInt(quizId, 10));
+      if (sourceQuiz && Number(sourceQuiz.user_id) === Number(req.user.userId) && sourceQuiz.group_id) {
+        targetGroupId = sourceQuiz.group_id;
+      }
+    }
+
+    const wrongQuiz = ensureWrongQuiz(req.user.userId, 'question', targetGroupId, true);
+    if (!wrongQuiz) {
+      return res.status(500).json({ error: 'Could not find wrong questions quiz' });
+    }
+
+    const norm = (str) => String(str || '').trim().toLowerCase().normalize('NFC').replace(/\u2212/g, '-').replace(/\s+/g, ' ');
+    const targetKey = `${norm(cleanQText)}|||${norm(cleanCAns)}|||${cleanQType}`;
+
+    const existingQs = questions.getByQuizId(wrongQuiz.id);
+    const alreadyExists = existingQs.some(eq =>
+      `${norm(eq.question_text)}|||${norm(eq.correct_answer)}|||${String(eq.question_type || 'fill')}` === targetKey
+    );
+
+    if (alreadyExists) {
+      return res.json({ success: true, added: false, questionCount: existingQs.length, wrongQuizId: wrongQuiz.id });
+    }
+
+    const maxOrder = questions.getMaxOrder(wrongQuiz.id);
+    questions.create(
+      wrongQuiz.id,
+      cleanQText,
+      cleanCAns,
+      image_path || null,
+      audio_path || null,
+      maxOrder + 1,
+      ipa || null,
+      cleanQType
+    );
+
+    return res.json({
+      success: true,
+      added: true,
+      questionCount: existingQs.length + 1,
+      wrongQuizId: wrongQuiz.id
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

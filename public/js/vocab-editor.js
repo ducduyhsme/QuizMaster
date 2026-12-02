@@ -70,12 +70,18 @@ const VocabEditor = (() => {
             <label class="form-label" data-i18n="create.description">Mô tả</label>
             <textarea id="vocab-description" class="form-textarea" data-i18n-placeholder="create.descriptionPlaceholder" placeholder="Nhập mô tả (tùy chọn)...">${existingQuiz ? Components.escapeHtml(existingQuiz.description) : ''}</textarea>
           </div>
-          <div class="form-group" style="margin-bottom: 0;">
+          <div class="form-group">
             <label class="form-label">🔒 Quyền riêng tư</label>
             <select id="vocab-visibility" class="form-select">
               <option value="private" ${(existingQuiz && existingQuiz.visibility === 'private') || !existingQuiz ? 'selected' : ''}>🔒 Riêng tư (Private) — Ẩn mã code, chỉ mình bạn xem được</option>
               <option value="unlisted" ${existingQuiz && existingQuiz.visibility === 'unlisted' ? 'selected' : ''}>🔗 Không công khai (Unlisted) — Có mã code chia sẻ, ẩn khỏi Cộng đồng</option>
               <option value="public" ${existingQuiz && existingQuiz.visibility === 'public' ? 'selected' : ''}>🌐 Công khai (Public) — Hiển thị trên trang Cộng đồng chia sẻ</option>
+            </select>
+          </div>
+          <div class="form-group" id="vocab-group-wrapper" style="margin-bottom: 0; ${existingQuiz && existingQuiz.is_pinned === 1 ? 'display: none;' : ''}">
+            <label class="form-label">${I18n.t('groups.selectGroupLabel')}</label>
+            <select id="vocab-group" class="form-select">
+              <option value="">${I18n.t('groups.noGroupOption')}</option>
             </select>
           </div>
         </div>
@@ -151,6 +157,19 @@ const VocabEditor = (() => {
     updateCountLabel();
     renderVocabList();
     setupEventListeners();
+
+    const preselectedGroup = (!existingQuiz && window.App && typeof App.getPendingCreateGroupId === 'function')
+      ? App.getPendingCreateGroupId()
+      : (existingQuiz ? existingQuiz.group_id : null);
+    if (!existingQuiz && window.App && typeof App.clearPendingCreateGroupId === 'function') {
+      App.clearPendingCreateGroupId();
+    }
+    if (window.GroupsUI && !(existingQuiz && existingQuiz.is_pinned === 1)) {
+      GroupsUI.loadGroups().then(() => {
+        const gSel = document.getElementById('vocab-group');
+        if (gSel) gSel.innerHTML = GroupsUI.renderGroupSelectOptions('vocabulary', preselectedGroup);
+      });
+    }
   }
 
   function updateCountLabel() {
@@ -278,12 +297,14 @@ const VocabEditor = (() => {
       if (!title) return Components.showToast('Vui lòng nhập tên Quiz', 'warning');
       if (vocabList.length === 0) return Components.showToast('Danh sách từ vựng trống', 'warning');
       
+      const vocabGroupVal = document.getElementById('vocab-group')?.value || '';
       const payload = {
         title,
         description: document.getElementById('vocab-description').value.trim(),
         vocab_lang: document.getElementById('vocab-lang').value,
         meaning_lang: document.getElementById('meaning-lang').value,
         visibility: document.getElementById('vocab-visibility').value,
+        group_id: (existingQuiz && existingQuiz.is_pinned === 1) ? existingQuiz.group_id : (vocabGroupVal ? parseInt(vocabGroupVal, 10) : null),
         words: vocabList.map(v => ({ word: v.word, meaning: v.meaning, ipa: v.ipa }))
       };
       
@@ -301,11 +322,12 @@ const VocabEditor = (() => {
           body: JSON.stringify(payload)
         });
         
+        const data = await Utils.parseJsonResponse(res);
         if (!res.ok) {
-          const data = await res.json();
           throw new Error(data.error || 'Failed to save');
         }
         
+        if (window.PlayerState) PlayerState.cachedPlayQuizzes = null;
         Components.showToast(I18n.t('create.saved'), 'success');
         window.location.hash = '#dashboard';
       } catch (err) {

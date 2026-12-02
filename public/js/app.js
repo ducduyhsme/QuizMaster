@@ -231,6 +231,15 @@ const App = (() => {
   }
 
   let currentDashboardMode = localStorage.getItem('quizmaster-dashboard-mode') || 'question';
+  let pendingCreateGroupId = null;
+
+  function getPendingCreateGroupId() {
+    return pendingCreateGroupId;
+  }
+
+  function clearPendingCreateGroupId() {
+    pendingCreateGroupId = null;
+  }
 
   async function renderDashboard() {
     const main = document.getElementById('main-content');
@@ -255,9 +264,14 @@ const App = (() => {
                  placeholder="${I18n.t('dashboard.search')}" 
                  style="max-width: 300px;"
                  oninput="App.searchQuizzes(this.value)">
-          <button class="btn btn-success" onclick="App.createNewQuiz()">
-            ＋ ${I18n.t('nav.create')}
-          </button>
+          <div class="dashboard-header-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="btn btn-ghost" onclick="App.openCreateGroup()">
+              ${I18n.t('groups.createBtn')}
+            </button>
+            <button class="btn btn-success" onclick="App.createNewQuiz()">
+              ＋ ${I18n.t('nav.create')}
+            </button>
+          </div>
         </div>
         <div id="quiz-list-container" class="loading-overlay">
           <div class="spinner"></div>
@@ -276,7 +290,8 @@ const App = (() => {
     searchQuizzes(document.getElementById('search-quiz')?.value || '');
   }
 
-  function createNewQuiz() {
+  function createNewQuiz(groupId = null) {
+    pendingCreateGroupId = groupId || null;
     showCreateQuizModal();
   }
 
@@ -346,9 +361,12 @@ const App = (() => {
 
   async function loadDashboardQuizzes() {
     try {
-      const res = await fetch('/api/quizzes');
-      const data = await res.json();
-      if (!res.ok) {
+      const [quizRes] = await Promise.all([
+        fetch('/api/quizzes'),
+        window.GroupsUI ? GroupsUI.loadGroups() : Promise.resolve([])
+      ]);
+      const data = await Utils.parseJsonResponse(quizRes);
+      if (!quizRes.ok) {
         throw new Error(data.error || 'Lỗi khi tải dữ liệu');
       }
       allQuizzes = Array.isArray(data) ? data : [];
@@ -367,21 +385,139 @@ const App = (() => {
   function searchQuizzes(query = '') {
     const q = query.toLowerCase().trim();
     const quizList = Array.isArray(allQuizzes) ? allQuizzes : [];
-    let filtered = quizList.filter(quiz => 
+    const modeQuizzes = quizList.filter(quiz =>
       (quiz.quiz_type || 'question') === currentDashboardMode
     );
 
-    if (q) {
-      filtered = filtered.filter(quiz =>
-        (quiz.title || '').toLowerCase().includes(q) || (quiz.code || '').includes(q)
-      );
-    }
-    
+    const matchesSearch = (quiz) => !q ||
+      (quiz.title || '').toLowerCase().includes(q) ||
+      (quiz.code || '').includes(q);
+
+    const visibleGroups = window.GroupsUI ? GroupsUI.getGroupsForMode(currentDashboardMode) : [];
     const container = document.getElementById('quiz-list-container');
-    if (container) {
-      container.classList.remove('loading-overlay');
-      container.innerHTML = Components.renderQuizTable(filtered);
+    if (!container) return;
+
+    container.classList.remove('loading-overlay');
+
+    if (visibleGroups.length === 0) {
+      const filtered = modeQuizzes.filter(matchesSearch);
+      container.innerHTML = Components.renderQuizTable(filtered, { showMoveGroup: false });
+      return;
     }
+
+    let html = '';
+
+    visibleGroups.forEach(group => {
+      const groupAllQuizzes = modeQuizzes.filter(quiz => Number(quiz.group_id) === Number(group.id));
+      const groupNameMatches = q && (group.name || '').toLowerCase().includes(q);
+      const groupQuizzes = groupNameMatches ? groupAllQuizzes : groupAllQuizzes.filter(matchesSearch);
+
+      if (q && !groupNameMatches && groupQuizzes.length === 0) return;
+
+      const regularCount = groupAllQuizzes.filter(item => item.is_pinned !== 1).length;
+      const collapsed = !q && GroupsUI.isCollapsed('dash', group.id);
+      const emptyGroupHTML = `
+        <div class="group-empty-hint">
+          <span>${I18n.t('groups.emptyGroupHint')}</span>
+        </div>
+      `;
+
+      html += `
+        <div class="group-folder-card ${collapsed ? 'collapsed' : ''}" id="dash-group-card-${group.id}">
+          <div class="group-folder-header" onclick="GroupsUI.toggleCollapse('dash', ${group.id})">
+            <div class="group-folder-title-row">
+              <span class="group-collapse-arrow" id="dash-group-arrow-${group.id}">${collapsed ? '►' : '▼'}</span>
+              <span class="group-folder-icon">📁</span>
+              <div class="group-folder-meta">
+                <div class="group-folder-name-line">
+                  <h3 class="group-folder-name">${Components.escapeHtml(group.name)}</h3>
+                  ${GroupsUI.getModeBadgeHTML(group.mode)}
+                  <span class="group-count-badge">${I18n.t('groups.quizCount', { count: regularCount })}</span>
+                </div>
+                ${group.description ? `<p class="group-folder-desc">${Components.escapeHtml(group.description)}</p>` : ''}
+              </div>
+            </div>
+            <div class="group-folder-actions" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-sm btn-ghost" onclick="App.assignQuizzesToGroup(${group.id})" title="${I18n.t('groups.addQuizzes')}">
+                ${I18n.t('groups.addQuizzes')}
+              </button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="App.editGroup(${group.id})" title="${I18n.t('common.edit')}">
+                ✏️
+              </button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="App.deleteGroup(${group.id})" title="${I18n.t('common.delete')}">
+                🗑
+              </button>
+            </div>
+          </div>
+          <div class="group-folder-body">
+            ${Components.renderQuizTable(groupQuizzes, { showMoveGroup: true, emptyHTML: emptyGroupHTML })}
+          </div>
+        </div>
+      `;
+    });
+
+    const groupIdSet = new Set(visibleGroups.map(g => Number(g.id)));
+    const ungroupedQuizzes = modeQuizzes.filter(quiz => {
+      const inVisibleGroup = quiz.group_id && groupIdSet.has(Number(quiz.group_id));
+      return !inVisibleGroup && matchesSearch(quiz);
+    });
+
+    if (ungroupedQuizzes.length > 0 || !q) {
+      html += `
+        <div class="ungrouped-section">
+          <div class="ungrouped-section-header">
+            <span>${I18n.t('groups.ungroupedTitle')}</span>
+          </div>
+          ${Components.renderQuizTable(ungroupedQuizzes, { showMoveGroup: true })}
+        </div>
+      `;
+    }
+
+    container.innerHTML = html || Components.renderQuizTable([]);
+  }
+
+  function openCreateGroup() {
+    if (!window.GroupsUI) return;
+    GroupsUI.openCreateGroupModal({
+      defaultMode: 'all',
+      allQuizzes,
+      onSaved: () => loadDashboardQuizzes()
+    });
+  }
+
+  function editGroup(groupId) {
+    if (!window.GroupsUI) return;
+    GroupsUI.openEditGroupModal(groupId, {
+      onSaved: () => loadDashboardQuizzes()
+    });
+  }
+
+  function deleteGroup(groupId) {
+    if (!window.GroupsUI) return;
+    GroupsUI.deleteGroup(groupId, {
+      onDeleted: () => loadDashboardQuizzes()
+    });
+  }
+
+  function assignQuizzesToGroup(groupId) {
+    if (!window.GroupsUI) return;
+    GroupsUI.openAssignQuizzesModal(groupId, {
+      allQuizzes,
+      preferredMode: currentDashboardMode,
+      onSaved: () => loadDashboardQuizzes()
+    });
+  }
+
+  function moveQuizToGroup(quizId, event) {
+    if (event) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+    }
+    const quiz = allQuizzes.find(q => Number(q.id) === Number(quizId));
+    if (!quiz || !window.GroupsUI) return;
+    GroupsUI.openMoveQuizModal(quiz, {
+      onSaved: () => loadDashboardQuizzes()
+    });
   }
 
   // Settings page
@@ -935,6 +1071,13 @@ const App = (() => {
     closeModal,
     setDashboardMode,
     createNewQuiz,
+    getPendingCreateGroupId,
+    clearPendingCreateGroupId,
+    openCreateGroup,
+    editGroup,
+    deleteGroup,
+    assignQuizzesToGroup,
+    moveQuizToGroup,
     showCreateQuizModal,
     showQuestionTypeModal,
     playQuiz,

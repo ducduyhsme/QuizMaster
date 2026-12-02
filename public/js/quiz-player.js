@@ -148,18 +148,23 @@ const QuizPlayer = (() => {
         <p>${I18n.t('play.subtitle')}</p>
       </div>
 
-      <div class="mode-toggle" style="margin-bottom: 24px;">
-        <button class="mode-btn ${PlayerState.currentPlayMode === 'question' ? 'active' : ''}" id="play-mode-question-btn" onclick="QuizPlayer.setPlayMode('question')">
-          📝 <span data-i18n="dashboard.modeQuestion">${I18n.t('dashboard.modeQuestion')}</span>
-        </button>
-        <button class="mode-btn ${PlayerState.currentPlayMode === 'vocabulary' ? 'active' : ''}" id="play-mode-vocab-btn" onclick="QuizPlayer.setPlayMode('vocabulary')">
-          🔤 <span data-i18n="dashboard.modeVocab">${I18n.t('dashboard.modeVocab')}</span>
+      <div class="play-toolbar-row">
+        <div class="mode-toggle" style="margin-bottom: 0;">
+          <button class="mode-btn ${PlayerState.currentPlayMode === 'question' ? 'active' : ''}" id="play-mode-question-btn" onclick="QuizPlayer.setPlayMode('question')">
+            📝 <span data-i18n="dashboard.modeQuestion">${I18n.t('dashboard.modeQuestion')}</span>
+          </button>
+          <button class="mode-btn ${PlayerState.currentPlayMode === 'vocabulary' ? 'active' : ''}" id="play-mode-vocab-btn" onclick="QuizPlayer.setPlayMode('vocabulary')">
+            🔤 <span data-i18n="dashboard.modeVocab">${I18n.t('dashboard.modeVocab')}</span>
+          </button>
+        </div>
+        <button class="btn btn-ghost" onclick="QuizPlayer.openCreateGroup()">
+          ${I18n.t('groups.createBtn')}
         </button>
       </div>
 
       <div id="play-quiz-list" class="loading-overlay"><div class="spinner"></div></div>
     `;
-    loadQuizList();
+    loadQuizList(true);
   }
 
   function setPlayMode(mode) {
@@ -179,8 +184,13 @@ const QuizPlayer = (() => {
     try {
       const container = document.getElementById('play-quiz-list');
       if (!PlayerState.cachedPlayQuizzes || forceFetch) {
-        const res = await fetch('/api/quizzes');
+        const [res] = await Promise.all([
+          fetch('/api/quizzes'),
+          window.GroupsUI ? GroupsUI.loadGroups() : Promise.resolve([])
+        ]);
         PlayerState.cachedPlayQuizzes = await res.json();
+      } else if (window.GroupsUI && GroupsUI.getGroups().length === 0) {
+        await GroupsUI.loadGroups();
       }
       if (container) container.classList.remove('loading-overlay');
       renderFilteredPlayQuizList();
@@ -189,13 +199,58 @@ const QuizPlayer = (() => {
     }
   }
 
+  function renderPlayQuizCard(q, showMoveBtn = false) {
+    const isPinned = q.is_pinned === 1 || q.code === 'WRONG0' || q.code === 'WRONGQ0';
+    const saved = getSavedProgress(q.id);
+    const savedQueue = saved ? (saved.queue || saved.questionsQueue || []) : [];
+    const hasSaved = saved && savedQueue.length > 0 && (saved.currentIndex || 0) < savedQueue.length;
+    const savedBadge = hasSaved
+      ? `<span class="resume-badge" style="display: inline-block; margin-top: 4px; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600;">💾 ${I18n.t('resume.badge', { current: Math.min((saved.currentIndex || 0) + 1, savedQueue.length), total: savedQueue.length })}</span>`
+      : '';
+
+    const pinnedStyle = isPinned ? 'border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.05);' : '';
+    const pinnedBadge = isPinned ? `<span style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 700; margin-left: 6px;">📌 ${I18n.t('quiz.pinned')}</span>` : '';
+    const codeText = (q.visibility === 'private') ? '•••••• 🔒' : Components.escapeHtml(q.code);
+
+    return `
+      <div class="card play-quiz-card ${isPinned ? 'pinned-card' : ''}" style="${pinnedStyle}"
+           onclick="QuizPlayer.startQuiz(${q.id})">
+        <div class="play-quiz-card-info">
+          <h3 class="play-quiz-card-title">
+            ${Components.escapeHtml(q.title)} ${pinnedBadge}
+          </h3>
+          <div class="play-quiz-card-meta">
+            <span class="text-muted" style="font-size: 13px;">
+              ${q.question_count || 0} ${I18n.t('table.questions').toLowerCase()} · 
+              <span class="code-badge" style="font-size: 12px;">${codeText}</span>
+            </span>
+            ${savedBadge ? `<div style="margin-top: 4px;">${savedBadge}</div>` : ''}
+          </div>
+        </div>
+        <div class="play-quiz-card-actions" style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center;">
+          ${(showMoveBtn && !isPinned) ? `<button type="button" class="btn btn-ghost" onclick="event.stopPropagation(); QuizPlayer.moveQuizToGroup(${q.id})" title="${I18n.t('groups.moveQuiz')}">📁</button>` : ''}
+          <button class="btn btn-ghost edit-quiz-btn" onclick="event.stopPropagation(); App.editQuiz(${q.id}, '${q.quiz_type || 'question'}')" title="${I18n.t('common.edit')}">
+            ✏️ ${I18n.t('common.edit')}
+          </button>
+          <button type="button" class="btn btn-ghost export-quiz-btn" onclick="App.exportQuiz(${q.id}, event)" title="${I18n.t('export.downloadExcel') || 'Xuất file Excel'}" style="text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+            📤 ${I18n.t('export.downloadExcel') || 'Xuất Excel'}
+          </button>
+          <button class="btn btn-primary start-quiz-btn" onclick="event.stopPropagation(); QuizPlayer.startQuiz(${q.id})">
+            ${hasSaved ? '▶ ' + I18n.t('resume.continue') : '▶ ' + I18n.t('play.start')}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderFilteredPlayQuizList() {
     const container = document.getElementById('play-quiz-list');
     if (!container || !PlayerState.cachedPlayQuizzes) return;
 
     const filtered = PlayerState.cachedPlayQuizzes.filter(q => (q.quiz_type || 'question') === PlayerState.currentPlayMode);
+    const visibleGroups = window.GroupsUI ? GroupsUI.getGroupsForMode(PlayerState.currentPlayMode) : [];
 
-    if (filtered.length === 0) {
+    if (filtered.length === 0 && visibleGroups.length === 0) {
       container.innerHTML = `
         <div class="empty-state">
           <span class="empty-icon">🎮</span>
@@ -206,47 +261,105 @@ const QuizPlayer = (() => {
       return;
     }
 
-    container.innerHTML = filtered.map(q => {
-      const isPinned = q.is_pinned === 1 || q.code === 'WRONG0';
-      const saved = getSavedProgress(q.id);
-      const savedQueue = saved ? (saved.queue || saved.questionsQueue || []) : [];
-      const hasSaved = saved && savedQueue.length > 0 && (saved.currentIndex || 0) < savedQueue.length;
-      const savedBadge = hasSaved
-        ? `<span class="resume-badge" style="display: inline-block; margin-top: 4px; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600;">💾 ${I18n.t('resume.badge', { current: Math.min((saved.currentIndex || 0) + 1, savedQueue.length), total: savedQueue.length })}</span>`
-        : '';
+    if (visibleGroups.length === 0) {
+      container.innerHTML = filtered.map(q => renderPlayQuizCard(q, false)).join('');
+      return;
+    }
 
-      const pinnedStyle = isPinned ? 'border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.05);' : '';
-      const pinnedBadge = isPinned ? `<span style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 700; margin-left: 6px;">📌 ${I18n.t('quiz.pinned')}</span>` : '';
+    let html = '';
+    visibleGroups.forEach(group => {
+      const groupQuizzes = filtered.filter(q => Number(q.group_id) === Number(group.id));
+      const regularCount = groupQuizzes.filter(q => q.is_pinned !== 1).length;
+      const collapsed = GroupsUI.isCollapsed('play', group.id);
 
-      return `
-        <div class="card play-quiz-card ${isPinned ? 'pinned-card' : ''}" style="${pinnedStyle}"
-             onclick="QuizPlayer.startQuiz(${q.id})">
-          <div class="play-quiz-card-info">
-            <h3 class="play-quiz-card-title">
-              ${Components.escapeHtml(q.title)} ${pinnedBadge}
-            </h3>
-            <div class="play-quiz-card-meta">
-              <span class="text-muted" style="font-size: 13px;">
-                ${q.question_count || 0} ${I18n.t('table.questions').toLowerCase()} · 
-                <span class="code-badge" style="font-size: 12px;">${q.code}</span>
-              </span>
-              ${savedBadge ? `<div style="margin-top: 4px;">${savedBadge}</div>` : ''}
+      html += `
+        <div class="group-folder-card play-group-folder ${collapsed ? 'collapsed' : ''}" id="play-group-card-${group.id}">
+          <div class="group-folder-header" onclick="GroupsUI.toggleCollapse('play', ${group.id})">
+            <div class="group-folder-title-row">
+              <span class="group-collapse-arrow" id="play-group-arrow-${group.id}">${collapsed ? '►' : '▼'}</span>
+              <span class="group-folder-icon">📁</span>
+              <div class="group-folder-meta">
+                <div class="group-folder-name-line">
+                  <h3 class="group-folder-name">${Components.escapeHtml(group.name)}</h3>
+                  ${GroupsUI.getModeBadgeHTML(group.mode)}
+                  <span class="group-count-badge">${I18n.t('groups.quizCount', { count: regularCount })}</span>
+                </div>
+                ${group.description ? `<p class="group-folder-desc">${Components.escapeHtml(group.description)}</p>` : ''}
+              </div>
+            </div>
+            <div class="group-folder-actions" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-sm btn-ghost" onclick="QuizPlayer.assignQuizzesToGroup(${group.id})">
+                ${I18n.t('groups.addQuizzes')}
+              </button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="QuizPlayer.editGroup(${group.id})" title="${I18n.t('common.edit')}">✏️</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="QuizPlayer.deleteGroup(${group.id})" title="${I18n.t('common.delete')}">🗑</button>
             </div>
           </div>
-          <div class="play-quiz-card-actions" style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center;">
-            <button class="btn btn-ghost edit-quiz-btn" onclick="event.stopPropagation(); App.editQuiz(${q.id}, '${q.quiz_type || 'question'}')" title="${I18n.t('common.edit')}">
-              ✏️ ${I18n.t('common.edit')}
-            </button>
-            <button type="button" class="btn btn-ghost export-quiz-btn" onclick="App.exportQuiz(${q.id}, event)" title="${I18n.t('export.downloadExcel') || 'Xuất file Excel'}" style="text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
-              📤 ${I18n.t('export.downloadExcel') || 'Xuất Excel'}
-            </button>
-            <button class="btn btn-primary start-quiz-btn" onclick="event.stopPropagation(); QuizPlayer.startQuiz(${q.id})">
-              ${hasSaved ? '▶ ' + I18n.t('resume.continue') : '▶ ' + I18n.t('play.start')}
-            </button>
+          <div class="group-folder-body">
+            ${groupQuizzes.length > 0
+              ? groupQuizzes.map(q => renderPlayQuizCard(q, true)).join('')
+              : `<div class="group-empty-hint">${I18n.t('groups.emptyGroupHint')}</div>`
+            }
           </div>
         </div>
       `;
-    }).join('');
+    });
+
+    const groupIdSet = new Set(visibleGroups.map(g => Number(g.id)));
+    const ungroupedQuizzes = filtered.filter(q => !(q.group_id && groupIdSet.has(Number(q.group_id))));
+    if (ungroupedQuizzes.length > 0) {
+      html += `
+        <div class="ungrouped-section">
+          <div class="ungrouped-section-header">
+            <span>${I18n.t('groups.ungroupedTitle')}</span>
+          </div>
+          ${ungroupedQuizzes.map(q => renderPlayQuizCard(q, true)).join('')}
+        </div>
+      `;
+    }
+
+    container.innerHTML = html;
+  }
+
+  function openCreateGroup() {
+    if (!window.GroupsUI) return;
+    GroupsUI.openCreateGroupModal({
+      defaultMode: 'all',
+      allQuizzes: PlayerState.cachedPlayQuizzes,
+      onSaved: () => loadQuizList(true)
+    });
+  }
+
+  function editGroup(groupId) {
+    if (!window.GroupsUI) return;
+    GroupsUI.openEditGroupModal(groupId, {
+      onSaved: () => loadQuizList(true)
+    });
+  }
+
+  function deleteGroup(groupId) {
+    if (!window.GroupsUI) return;
+    GroupsUI.deleteGroup(groupId, {
+      onDeleted: () => loadQuizList(true)
+    });
+  }
+
+  function assignQuizzesToGroup(groupId) {
+    if (!window.GroupsUI) return;
+    GroupsUI.openAssignQuizzesModal(groupId, {
+      allQuizzes: PlayerState.cachedPlayQuizzes,
+      preferredMode: PlayerState.currentPlayMode,
+      onSaved: () => loadQuizList(true)
+    });
+  }
+
+  function moveQuizToGroup(quizId) {
+    if (!window.GroupsUI || !PlayerState.cachedPlayQuizzes) return;
+    const quiz = PlayerState.cachedPlayQuizzes.find(q => Number(q.id) === Number(quizId));
+    if (!quiz) return;
+    GroupsUI.openMoveQuizModal(quiz, {
+      onSaved: () => loadQuizList(true)
+    });
   }
 
   function buildFullVocabQuestions(quiz, settingsObj, mode = null) {
@@ -397,6 +510,7 @@ const QuizPlayer = (() => {
         }
       }));
       PlayerState.questionStates = Array.isArray(saved.questionStates) ? saved.questionStates : (saved.results || []).map(r => ({ key: String(r.questionId || r.question?.id) + '|' + (r.questionType || r.question?.question_type) + '|' + r.queueIndex, questionId: r.questionId || r.question?.id, questionType: r.questionType || r.question?.question_type, queueIndex: r.queueIndex, status: r.isCorrect ? 'correct' : 'incorrect' }));
+      PlayerState.everWrongItems = Array.isArray(saved.everWrongItems) ? saved.everWrongItems : [];
       PlayerState.usedAnswers = saved.usedAnswers || {};
 
       if (PlayerState.currentQuiz.quiz_type === 'vocabulary') {
@@ -460,7 +574,17 @@ const QuizPlayer = (() => {
       } else {
         PlayerState.allVocabQuestions = [];
         cachedTypeCounts = null;
-        let rawQuestions = [...PlayerState.currentQuiz.questions];
+        let rawQuestions = [...PlayerState.currentQuiz.questions].map(q => ({
+          ...q,
+          _origQuestion: {
+            question_text: q.question_text,
+            correct_answer: q.correct_answer,
+            question_type: q.question_type || 'fill',
+            image_path: q.image_path || null,
+            audio_path: q.audio_path || null,
+            ipa: q.ipa || null
+          }
+        }));
         if (PlayerState.settings.swapQA) {
           rawQuestions = rawQuestions.map(q => {
             if (Utils.isMcqQuestion(q)) return { ...q };
@@ -580,7 +704,17 @@ const QuizPlayer = (() => {
         maxRetries: parseInt(localStorage.getItem('quizmaster-max-retries') || '-1', 10),
       };
 
-      let rawQueue = [...PlayerState.currentQuiz.questions];
+      let rawQueue = [...PlayerState.currentQuiz.questions].map(q => ({
+        ...q,
+        _origQuestion: {
+          question_text: q.question_text,
+          correct_answer: q.correct_answer,
+          question_type: q.question_type || 'fill',
+          image_path: q.image_path || null,
+          audio_path: q.audio_path || null,
+          ipa: q.ipa || null
+        }
+      }));
 
       if (PlayerState.settings.swapQA) {
         rawQueue = rawQueue.map(q => {
@@ -637,6 +771,7 @@ const QuizPlayer = (() => {
       PlayerState.currentIndex = 0;
       PlayerState.results = [];
       PlayerState.questionStates = [];
+      PlayerState.everWrongItems = [];
       PlayerState.usedAnswers = {};
       renderQuestion();
     } catch (err) {
@@ -1122,12 +1257,14 @@ const QuizPlayer = (() => {
         }
       }));
       PlayerState.questionStates = Array.isArray(saved.questionStates) ? saved.questionStates : [];
+      PlayerState.everWrongItems = Array.isArray(saved.everWrongItems) ? saved.everWrongItems : [];
       PlayerState.currentIndex = Math.min(saved.currentIndex !== undefined ? saved.currentIndex : (saved.currentQuestionIndex || 0), Math.max(0, PlayerState.questionsQueue.length - 1));
       PlayerState.usedAnswers = (saved && saved.usedAnswers) ? saved.usedAnswers : {};
     } else {
       PlayerState.currentIndex = 0;
       PlayerState.results = [];
       PlayerState.questionStates = [];
+      PlayerState.everWrongItems = [];
       PlayerState.usedAnswers = {};
     }
     renderQuestion();
@@ -1560,9 +1697,7 @@ const QuizPlayer = (() => {
       PlayerState.answered = true;
       PlayerState.lastAnswerTime = Date.now();
 
-      if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary' && q._word && q._meaning) {
-        PlayerState.addWrongWord(q._word, q._meaning, q._ipa);
-      }
+      recordWrongOutcome(q);
 
       const currentFailures = q._failedTries || 0;
       let willRetry = false;
@@ -1785,9 +1920,7 @@ const QuizPlayer = (() => {
       const dontRememberBtn = document.getElementById('dont-remember-btn');
       if (dontRememberBtn) dontRememberBtn.style.display = 'none';
 
-      if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary' && q._word && q._meaning) {
-        PlayerState.addWrongWord(q._word, q._meaning, q._ipa);
-      }
+      recordWrongOutcome(q);
 
       const currentFailures = q._failedTries || 0;
       let willRetry = false;
@@ -1886,6 +2019,18 @@ const QuizPlayer = (() => {
     }
   }
 
+  function recordWrongOutcome(q) {
+    if (!q || !PlayerState.currentQuiz) return;
+    PlayerState.recordWrongAttempt(q);
+    if (PlayerState.currentQuiz.quiz_type === 'vocabulary') {
+      if (q._word && q._meaning) {
+        PlayerState.addWrongWord(q._word, q._meaning, q._ipa, PlayerState.currentQuiz.id);
+      }
+    } else {
+      PlayerState.addWrongQuestion(q._origQuestion || q, PlayerState.currentQuiz.id);
+    }
+  }
+
   function handleDontRemember() {
     if (PlayerState.answered) return;
     PlayerState.answered = true;
@@ -1900,9 +2045,7 @@ const QuizPlayer = (() => {
     let submitBtn = document.getElementById('submit-btn');
     let input = document.getElementById('answer-input');
 
-    if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary' && q._word && q._meaning) {
-      PlayerState.addWrongWord(q._word, q._meaning, q._ipa);
-    }
+    recordWrongOutcome(q);
 
     const currentFailures = q._failedTries || 0;
     let willRetry = false;
@@ -1999,6 +2142,8 @@ const QuizPlayer = (() => {
     const quizTitle = PlayerState.currentQuiz ? PlayerState.currentQuiz.title : '';
     const quizId = PlayerState.currentQuiz ? PlayerState.currentQuiz.id : 0;
     const isVocab = PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary';
+    const wrongQuizInfo = PlayerState.getWrongItemsForNewQuiz();
+    const wrongEverCount = wrongQuizInfo.items.length;
     const finalResults = Array.isArray(PlayerState.results) ? [...PlayerState.results] : [];
     const total = finalResults.length;
     const correct = finalResults.filter(r => r.isCorrect).length;
@@ -2073,14 +2218,17 @@ const QuizPlayer = (() => {
         </div>
 
         <div class="fixed-bottom-bar">
-          <div class="fixed-bottom-bar-inner" style="max-width: 800px; justify-content: center; gap: 16px;">
-            <button class="btn btn-ghost btn-lg" style="flex: 1; max-width: 240px; font-weight: 600;" onclick="App.navigate('dashboard')">
+          <div class="fixed-bottom-bar-inner results-actions-inner" style="max-width: 960px; justify-content: center; gap: 12px; flex-wrap: wrap;">
+            <button class="btn btn-ghost btn-lg" style="font-weight: 600;" onclick="App.navigate('dashboard')">
               ← ${I18n.t('results.backToList')}
             </button>
-            ${quizId ? `<button class="btn btn-primary btn-lg" style="flex: 1; max-width: 240px; font-weight: 700; border-radius: 12px;" onclick="QuizPlayer.startQuiz(${quizId}, true)">
+            ${quizId ? `<button class="btn btn-primary btn-lg" style="font-weight: 700; border-radius: 12px;" onclick="QuizPlayer.startQuiz(${quizId}, true)">
               🔄 ${I18n.t('results.playAgain')}
             </button>` : ''}
-            ${(isVocab && quizId) ? `<button class="btn btn-secondary btn-lg" style="flex: 1; max-width: 240px; font-weight: 700; border-radius: 12px;" onclick="QuizPlayer.openQuestionTypeModal()">
+            ${wrongEverCount > 0 ? `<button class="btn btn-warning btn-lg" id="create-wrong-quiz-btn" style="font-weight: 700; border-radius: 12px;" onclick="QuizPlayer.openCreateWrongQuizModal()">
+              📝 ${I18n.t('results.createWrongQuizBtn')} (${wrongEverCount})
+            </button>` : ''}
+            ${(isVocab && quizId) ? `<button class="btn btn-secondary btn-lg" style="font-weight: 700; border-radius: 12px;" onclick="QuizPlayer.openQuestionTypeModal()">
               🎯 ${I18n.t('results.chooseQuestionType')}
             </button>` : ''}
           </div>
@@ -2193,6 +2341,128 @@ const QuizPlayer = (() => {
     }
   }
 
+  async function openCreateWrongQuizModal() {
+    const { isVocab, items } = PlayerState.getWrongItemsForNewQuiz();
+    if (!items || items.length === 0) {
+      Components.showToast(I18n.t('results.noWrongQuestions'), 'warning');
+      return;
+    }
+
+    if (window.GroupsUI && GroupsUI.getGroups().length === 0) {
+      await GroupsUI.loadGroups();
+    }
+
+    const baseTitle = PlayerState.currentQuiz ? String(PlayerState.currentQuiz.title || '').trim() : 'Quiz';
+    const suffix = I18n.t(isVocab ? 'results.wrongWordsSuffix' : 'results.wrongQuestionsSuffix');
+    const defaultTitle = `${baseTitle} - ${suffix}`;
+    const defaultGroupId = PlayerState.currentQuiz && PlayerState.currentQuiz.group_id
+      ? PlayerState.currentQuiz.group_id
+      : null;
+
+    const groupOptionsHtml = window.GroupsUI
+      ? GroupsUI.renderGroupSelectOptions(isVocab ? 'vocabulary' : 'question', defaultGroupId)
+      : `<option value="">${I18n.t('groups.noGroupOption')}</option>`;
+
+    const summaryKey = isVocab ? 'results.createWrongVocabSummary' : 'results.createWrongQuestionSummary';
+
+    const body = `
+      <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 16px; font-size: 13px; color: var(--text-primary); line-height: 1.5;">
+        ${I18n.t(summaryKey, { count: items.length })}
+      </div>
+      <div class="form-group">
+        <label class="form-label">${I18n.t('results.wrongQuizNameLabel')}</label>
+        <input type="text" id="wrong-quiz-title-input" class="form-input" value="${Components.escapeHtml(defaultTitle)}" placeholder="${I18n.t('results.wrongQuizNamePlaceholder')}">
+      </div>
+      <div class="form-group">
+        <label class="form-label">${I18n.t('groups.selectGroupLabel')}</label>
+        <select id="wrong-quiz-group-select" class="form-select">
+          ${groupOptionsHtml}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">${I18n.t('results.wrongQuizPrivacyLabel')}</label>
+        <select id="wrong-quiz-visibility-select" class="form-select">
+          <option value="private" selected>${I18n.t('privacy.private')}</option>
+          <option value="unlisted">${I18n.t('privacy.unlisted')}</option>
+          <option value="public">${I18n.t('privacy.public')}</option>
+        </select>
+      </div>
+      <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; color: var(--text-secondary); margin-top: 4px;">
+        <input type="checkbox" id="wrong-quiz-play-now" style="width: 17px; height: 17px; accent-color: #6366f1; cursor: pointer;">
+        <span>${I18n.t('results.playCreatedQuizNow')}</span>
+      </label>
+    `;
+
+    const footer = `
+      <button class="btn btn-ghost" onclick="Components.closeModal()">${I18n.t('common.cancel')}</button>
+      <button class="btn btn-primary" id="confirm-create-wrong-quiz-btn">💾 ${I18n.t('results.confirmCreateWrongQuiz')}</button>
+    `;
+
+    Components.showModal(I18n.t('results.createWrongQuizModalTitle'), body, footer);
+    setTimeout(() => document.getElementById('wrong-quiz-title-input')?.focus(), 100);
+
+    document.getElementById('confirm-create-wrong-quiz-btn')?.addEventListener('click', async () => {
+      const titleInput = document.getElementById('wrong-quiz-title-input');
+      const title = titleInput ? titleInput.value.trim() : '';
+      if (!title) {
+        Components.showToast(I18n.t('results.wrongQuizTitleRequired'), 'warning');
+        if (titleInput) titleInput.focus();
+        return;
+      }
+
+      const groupVal = document.getElementById('wrong-quiz-group-select')?.value || '';
+      const group_id = groupVal ? parseInt(groupVal, 10) : null;
+      const visibility = document.getElementById('wrong-quiz-visibility-select')?.value || 'private';
+      const playNow = Boolean(document.getElementById('wrong-quiz-play-now')?.checked);
+
+      const confirmBtn = document.getElementById('confirm-create-wrong-quiz-btn');
+      if (confirmBtn) confirmBtn.disabled = true;
+
+      try {
+        const endpoint = isVocab ? '/api/quizzes/vocabulary' : '/api/quizzes';
+        const payload = isVocab
+          ? {
+              title,
+              description: I18n.t('results.wrongQuizDesc', { title: baseTitle }),
+              vocab_lang: PlayerState.currentQuiz?.vocab_lang || 'en',
+              meaning_lang: PlayerState.currentQuiz?.meaning_lang || 'vi',
+              visibility,
+              group_id,
+              words: items
+            }
+          : {
+              title,
+              description: I18n.t('results.wrongQuizDesc', { title: baseTitle }),
+              visibility,
+              group_id,
+              questions: items
+            };
+
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const created = await Utils.parseJsonResponse(res);
+        if (!res.ok) throw new Error(created.error || I18n.t('common.error'));
+
+        PlayerState.cachedPlayQuizzes = null;
+        if (window.GroupsUI) {
+          GroupsUI.loadGroups().catch(() => {});
+        }
+        Components.closeModal();
+        Components.showToast(I18n.t('results.wrongQuizCreated', { title, count: items.length }), 'success');
+
+        if (playNow && created && created.id) {
+          startQuiz(created.id, true);
+        }
+      } catch (err) {
+        if (confirmBtn) confirmBtn.disabled = false;
+        Components.showToast(err.message, 'error');
+      }
+    });
+  }
+
   return {
     renderSelectScreen,
     setPlayMode,
@@ -2220,7 +2490,13 @@ const QuizPlayer = (() => {
     onFlashcardCardClick,
     submitFlashcardGrade,
     jumpToQuestion,
-    clearInMemoryState
+    clearInMemoryState,
+    openCreateGroup,
+    editGroup,
+    deleteGroup,
+    assignQuizzesToGroup,
+    moveQuizToGroup,
+    openCreateWrongQuizModal
   };
 })();
 

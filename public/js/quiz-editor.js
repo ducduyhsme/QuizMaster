@@ -36,12 +36,18 @@ const QuizEditor = (() => {
             <label class="form-label">${I18n.t('create.description')}</label>
             <textarea class="form-textarea" id="quiz-description" placeholder="${I18n.t('create.descriptionPlaceholder')}" rows="2"></textarea>
           </div>
-          <div class="form-group" style="margin-bottom: 0;">
+          <div class="form-group">
             <label class="form-label">🔒 Quyền riêng tư</label>
             <select id="quiz-visibility" class="form-select">
               <option value="private" selected>🔒 Riêng tư (Private) — Ẩn mã code, chỉ mình bạn xem được</option>
               <option value="unlisted">🔗 Không công khai (Unlisted) — Có mã code chia sẻ, ẩn khỏi Cộng đồng</option>
               <option value="public">🌐 Công khai (Public) — Hiển thị trên trang Cộng đồng chia sẻ</option>
+            </select>
+          </div>
+          <div class="form-group" id="quiz-group-wrapper" style="margin-bottom: 0;">
+            <label class="form-label">${I18n.t('groups.selectGroupLabel')}</label>
+            <select id="quiz-group" class="form-select">
+              <option value="">${I18n.t('groups.noGroupOption')}</option>
             </select>
           </div>
         </div>
@@ -78,6 +84,14 @@ const QuizEditor = (() => {
     if (isEdit) {
       loadQuiz(quizId);
     } else {
+      const preselectedGroup = (window.App && typeof App.getPendingCreateGroupId === 'function') ? App.getPendingCreateGroupId() : null;
+      if (window.App && typeof App.clearPendingCreateGroupId === 'function') App.clearPendingCreateGroupId();
+      if (window.GroupsUI) {
+        GroupsUI.loadGroups().then(() => {
+          const groupSel = document.getElementById('quiz-group');
+          if (groupSel) groupSel.innerHTML = GroupsUI.renderGroupSelectOptions('question', preselectedGroup);
+        });
+      }
       // Add initial question
       addQuestion(defaultQuestionTypeMode);
     }
@@ -85,7 +99,10 @@ const QuizEditor = (() => {
 
   async function loadQuiz(quizId) {
     try {
-      const res = await fetch(`/api/quizzes/${quizId}`);
+      const [res] = await Promise.all([
+        fetch(`/api/quizzes/${quizId}`),
+        window.GroupsUI ? GroupsUI.loadGroups() : Promise.resolve([])
+      ]);
       if (!res.ok) throw new Error('Quiz not found');
       const quiz = await res.json();
 
@@ -93,6 +110,13 @@ const QuizEditor = (() => {
       document.getElementById('quiz-description').value = quiz.description || '';
       const visSelect = document.getElementById('quiz-visibility');
       if (visSelect) visSelect.value = quiz.visibility || 'private';
+      const groupWrapper = document.getElementById('quiz-group-wrapper');
+      const groupSelect = document.getElementById('quiz-group');
+      if (quiz.is_pinned === 1) {
+        if (groupWrapper) groupWrapper.style.display = 'none';
+      } else if (groupSelect && window.GroupsUI) {
+        groupSelect.innerHTML = GroupsUI.renderGroupSelectOptions('question', quiz.group_id);
+      }
 
       questionsList = (quiz.questions || []).map(q => {
         let isMcq = false;
@@ -357,8 +381,8 @@ const QuizEditor = (() => {
 
     try {
       const res = await fetch(`/api/upload/${type}`, { method: 'POST', body: formData });
-      if (!res.ok) throw new Error('Upload failed');
-      const data = await res.json();
+      const data = await Utils.parseJsonResponse(res);
+      if (!res.ok) throw new Error(data.error || 'Upload failed');
 
       if (type === 'image') {
         questionsList[index].image_path = data.path;
@@ -453,17 +477,22 @@ const QuizEditor = (() => {
     try {
       let quizId;
       const visibility = document.getElementById('quiz-visibility')?.value || 'private';
+      const groupVal = document.getElementById('quiz-group')?.value || '';
+      const group_id = groupVal ? parseInt(groupVal, 10) : null;
 
       if (editingQuizId) {
-        await fetch(`/api/quizzes/${editingQuizId}`, {
+        const updateRes = await fetch(`/api/quizzes/${editingQuizId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, description, visibility })
+          body: JSON.stringify({ title, description, visibility, group_id })
         });
+        const updateData = await Utils.parseJsonResponse(updateRes);
+        if (!updateRes.ok) throw new Error(updateData.error || 'Failed to update quiz');
         quizId = editingQuizId;
 
         const existingRes = await fetch(`/api/quizzes/${quizId}`);
-        const existingQuiz = await existingRes.json();
+        const existingQuiz = await Utils.parseJsonResponse(existingRes);
+        if (!existingRes.ok) throw new Error(existingQuiz.error || 'Failed to load quiz');
 
         for (const eq of (existingQuiz.questions || [])) {
           const stillExists = validQuestions.find(vq => vq.id === eq.id);
@@ -501,13 +530,12 @@ const QuizEditor = (() => {
         const createRes = await fetch('/api/quizzes', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, description, visibility })
+          body: JSON.stringify({ title, description, visibility, group_id })
         });
+        const newQuiz = await Utils.parseJsonResponse(createRes);
         if (!createRes.ok) {
-          const errData = await createRes.json();
-          throw new Error(errData.error || 'Failed to create quiz');
+          throw new Error(newQuiz.error || 'Failed to create quiz');
         }
-        const newQuiz = await createRes.json();
         quizId = newQuiz.id;
 
         for (const q of validQuestions) {
@@ -526,6 +554,7 @@ const QuizEditor = (() => {
         }
       }
 
+      if (window.PlayerState) PlayerState.cachedPlayQuizzes = null;
       Components.showToast(I18n.t('create.saved'), 'success');
       App.navigate('dashboard');
     } catch (err) {

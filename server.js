@@ -216,6 +216,7 @@ const createSessionsRouter = require('./routes/sessions');
 const createImportExportRouter = require('./routes/import-export');
 
 app.use('/api/auth', createAuthRouter(activeSessions));
+app.use('/api/groups', require('./routes/groups'));
 app.use('/api/quizzes', require('./routes/quizzes'));
 app.use('/api', createQuestionsRouter(uploadImage));
 app.use('/api/sessions', requireAuth, createSessionsRouter(broadcastToUser));
@@ -234,6 +235,11 @@ app.get('/api/server-info', (req, res) => {
     httpsUrl: `https://${localIp}:${HTTPS_PORT}`,
     isHttps: req.secure || req.protocol === 'https'
   });
+});
+
+// Return JSON 404 for unmatched API endpoints instead of falling through to SPA HTML
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
 });
 
 // Catch-all SPA

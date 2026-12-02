@@ -56,6 +56,13 @@ const QuizImport = (() => {
               <input type="text" class="form-input" id="import-quiz-name" placeholder="${I18n.t('import.quizNamePlaceholder')}">
             </div>
 
+            <div class="form-group">
+              <label class="form-label">${I18n.t('groups.selectGroupLabel')}</label>
+              <select id="import-group" class="form-select">
+                <option value="">${I18n.t('groups.noGroupOption')}</option>
+              </select>
+            </div>
+
             <div id="import-vocab-langs" class="${currentMode === 'vocabulary' ? '' : 'hidden'}" style="display: flex; gap: 16px; margin-bottom: 20px;">
               <div style="flex: 1;">
                 <label class="form-label" data-i18n="vocab.vocabLang">Ngôn ngữ Từ vựng</label>
@@ -112,6 +119,13 @@ const QuizImport = (() => {
       const file = e.dataTransfer.files[0];
       if (file) handleFileUpload(file);
     });
+
+    if (window.GroupsUI) {
+      GroupsUI.loadGroups().then(() => {
+        const gSel = document.getElementById('import-group');
+        if (gSel) gSel.innerHTML = GroupsUI.renderGroupSelectOptions(currentMode, null);
+      });
+    }
   }
 
   function setMode(mode) {
@@ -132,14 +146,7 @@ const QuizImport = (() => {
 
     try {
       const res = await fetch('/api/import/preview', { method: 'POST', body: formData });
-      let data;
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        data = await res.json();
-      } else {
-        const text = await res.text();
-        throw new Error(`Máy chủ không phản hồi JSON (Mã lỗi ${res.status})`);
-      }
+      const data = await Utils.parseJsonResponse(res);
 
       if (!res.ok) {
         throw new Error(data.error || 'Đọc file Excel thất bại');
@@ -235,6 +242,9 @@ const QuizImport = (() => {
       return;
     }
 
+    const importGroupVal = document.getElementById('import-group')?.value || '';
+    const group_id = importGroupVal ? parseInt(importGroupVal, 10) : null;
+
     try {
       if (currentMode === 'vocabulary') {
         const payload = {
@@ -242,6 +252,7 @@ const QuizImport = (() => {
           description: '',
           vocab_lang: document.getElementById('import-vocab-lang').value,
           meaning_lang: document.getElementById('import-meaning-lang').value,
+          group_id,
           words: previewData.preview.map(v => ({ word: v.word, meaning: v.meaning, ipa: v.ipa }))
         };
         const createRes = await fetch('/api/quizzes/vocabulary', {
@@ -249,14 +260,16 @@ const QuizImport = (() => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        if (!createRes.ok) throw new Error('Failed to create vocabulary quiz');
+        const createdVocab = await Utils.parseJsonResponse(createRes);
+        if (!createRes.ok) throw new Error(createdVocab.error || 'Failed to create vocabulary quiz');
       } else {
         const createRes = await fetch('/api/quizzes', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, description: '' })
+          body: JSON.stringify({ title, description: '', group_id })
         });
-        const quiz = await createRes.json();
+        const quiz = await Utils.parseJsonResponse(createRes);
+        if (!createRes.ok) throw new Error(quiz.error || 'Failed to create quiz');
 
         // Add all questions
         for (const q of previewData.preview) {
@@ -273,6 +286,7 @@ const QuizImport = (() => {
         }
       }
 
+      if (window.PlayerState) PlayerState.cachedPlayQuizzes = null;
       Components.showToast(
         I18n.t('import.success', { count: previewData.preview.length }),
         'success'
