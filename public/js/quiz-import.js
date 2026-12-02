@@ -266,6 +266,8 @@ const QuizImport = (() => {
             body: JSON.stringify({
               question_text: q.question_text,
               correct_answer: q.correct_answer,
+              question_type: q.question_type || 'fill',
+              ipa: (q.question_type === 'fill_word_ipa' || q.question_type === 'fill_meaning_ipa') ? q.correct_answer : null
             })
           });
         }

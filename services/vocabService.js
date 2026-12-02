@@ -1,7 +1,34 @@
 const { questions, bulkInsertQuestions } = require('../database');
 
+function isSingleSlashedExpression(str) {
+  const s = String(str || '').trim();
+  if (!s.includes('/')) return true;
+  if (/:\/\/|:\//.test(s)) return true;
+  if (/^\/[^/]+\/$/.test(s)) return true;
+  if (/\d\s*\/\s*\d|\)\s*\/\s*\d|\d\s*\/\s*\(/.test(s)) return true;
+  if (/[+−×÷*^=]|\s-\s/.test(s)) return true;
+
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    else if (ch === '/' && depth > 0) return true;
+  }
+  return false;
+}
+
 function splitItems(str) {
-  return String(str || '').split('/').map(s => s.trim()).filter(Boolean);
+  const s = String(str || '').trim();
+  if (!s) return [];
+  if (/^\/[^/]+\/$/.test(s)) {
+    const inner = s.slice(1, -1).trim();
+    return inner ? [inner] : [];
+  }
+  if (isSingleSlashedExpression(s)) {
+    return [s];
+  }
+  return s.split('/').map(p => p.trim()).filter(Boolean);
 }
 
 function extractCleanVocabFromQuestions(qs) {
@@ -16,8 +43,8 @@ function extractCleanVocabFromQuestions(qs) {
         const w = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim();
         if (w && !w.includes('/')) directWordIpa.set(w.toLowerCase(), q.ipa.trim());
       } else if (qtype === 'fill_ipa_word') {
-        const w = (q.correct_answer || '').trim();
-        if (w && !w.includes('/')) directWordIpa.set(w.toLowerCase(), (q.question_text || '').trim());
+        const w = (q.correct_answer || '').split('|||')[0].trim();
+        if (w && !w.includes('/')) directWordIpa.set(w.toLowerCase(), (q.question_text || '').split('|||')[0].trim());
       }
     }
   }
@@ -29,18 +56,18 @@ function extractCleanVocabFromQuestions(qs) {
 
     if (qtype === 'fill_word_meaning' || qtype === 'mcq_word_meaning') {
       wArr = splitItems((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
-      mArr = splitItems(q.correct_answer);
+      mArr = splitItems((q.correct_answer || '').split('|||')[0]);
     } else if (qtype === 'fill_meaning_word' || qtype === 'mcq_meaning_word') {
-      wArr = splitItems(q.correct_answer);
+      wArr = splitItems((q.correct_answer || '').split('|||')[0]);
       mArr = splitItems((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
     } else if (qtype === 'fill_word_ipa' || qtype === 'mcq_word_ipa') {
       wArr = splitItems((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
     } else if (qtype === 'fill_meaning_ipa' || qtype === 'mcq_meaning_ipa') {
       mArr = splitItems((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
     } else if (qtype === 'fill_ipa_word' || qtype === 'mcq_ipa_word') {
-      wArr = splitItems(q.correct_answer);
+      wArr = splitItems((q.correct_answer || '').split('|||')[0]);
     } else if (qtype === 'fill_ipa_meaning' || qtype === 'mcq_ipa_meaning') {
-      mArr = splitItems(q.correct_answer);
+      mArr = splitItems((q.correct_answer || '').split('|||')[0]);
     }
 
     wArr.forEach(w => {

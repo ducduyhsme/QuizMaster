@@ -8,8 +8,9 @@ function createImportExportRouter(uploadExcel) {
   const router = express.Router();
 
   router.post('/import/preview', requireAuth, uploadExcel.any(), (req, res) => {
+    let file = null;
     try {
-      const file = (req.files && req.files.length > 0) ? req.files[0] : req.file;
+      file = (req.files && req.files.length > 0) ? req.files[0] : req.file;
       if (!file) return res.status(400).json({ error: 'Vui lòng chọn file Excel' });
 
       const mode = req.body.mode || 'question';
@@ -87,12 +88,15 @@ function createImportExportRouter(uploadExcel) {
 
             if (rawOpts.length >= 2) {
               let correctAnsText = String(rawCorrect || '').trim();
-              const numChoice = parseInt(correctAnsText, 10);
+              const numChoice = /^\d+$/.test(correctAnsText) ? parseInt(correctAnsText, 10) : NaN;
 
               if (!isNaN(numChoice) && numChoice >= 1 && numChoice <= rawOpts.length) {
                 correctAnsText = rawOpts[numChoice - 1];
-              } else if (!rawOpts.some(o => o.toLowerCase() === correctAnsText.toLowerCase())) {
-                correctAnsText = rawOpts[0];
+              } else {
+                const normText = (s) => String(s || '').trim().toLowerCase().normalize('NFC').replace(/\u2212/g, '-').replace(/\s+/g, ' ');
+                const normCorrect = normText(correctAnsText);
+                const matchedOpt = rawOpts.find(o => normText(o) === normCorrect);
+                correctAnsText = matchedOpt || rawOpts[0];
               }
 
               const formattedQText = `${qTextStr}|||${JSON.stringify(rawOpts)}`;
@@ -248,8 +252,9 @@ function createImportExportRouter(uploadExcel) {
             const opt4 = opts[3] || '';
             const opt5 = opts[4] || '';
 
-            const correctNorm = String(q.correct_answer || '').trim().toLowerCase();
-            const foundIdx = opts.findIndex(o => String(o).trim().toLowerCase() === correctNorm);
+            const normText = (s) => String(s || '').trim().toLowerCase().normalize('NFC').replace(/\u2212/g, '-').replace(/\s+/g, ' ');
+            const correctNorm = normText(q.correct_answer);
+            const foundIdx = opts.findIndex(o => normText(o) === correctNorm);
             const correctAnsVal = foundIdx >= 0 ? String(foundIdx + 1) : q.correct_answer;
 
             data.push([promptText, 'Multiple Choice', opt1, opt2, opt3, opt4, opt5, correctAnsVal]);

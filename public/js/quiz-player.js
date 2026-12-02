@@ -5,6 +5,14 @@
 const QuizPlayer = (() => {
   let isResuming = false;
   let cachedTypeCounts = null;
+  let autoAdvanceTimer = null;
+
+  function clearAutoAdvanceTimer() {
+    if (autoAdvanceTimer) {
+      clearTimeout(autoAdvanceTimer);
+      autoAdvanceTimer = null;
+    }
+  }
 
   function clearInMemoryState() {
     PlayerState.clearInMemoryState();
@@ -43,25 +51,32 @@ const QuizPlayer = (() => {
 
   // Keyboard shortcut listener
   document.addEventListener('keydown', (e) => {
-    const isInput = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
+    const isModalActive = document.getElementById('modal-overlay')?.classList.contains('active');
+    if (isModalActive) return;
 
-    if ((e.key === 'Enter' || (!isInput && e.key === ' ')) && !e.repeat && PlayerState.answered) {
+    const isInput = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
+    const isAnswerInput = e.target && e.target.id === 'answer-input';
+
+    if ((e.key === 'Enter' || (e.key === 'ArrowRight' && (!isInput || isAnswerInput)) || (!isInput && e.key === ' ')) && !e.repeat && PlayerState.answered) {
       if (Date.now() - PlayerState.lastAnswerTime < 150) return;
       const submitBtn = document.getElementById('submit-btn');
-      if (submitBtn && typeof submitBtn.onclick === 'function') {
+      if (submitBtn && typeof submitBtn.onclick === 'function' && submitBtn.style.display !== 'none') {
         e.preventDefault();
         submitBtn.onclick();
         return;
       }
+      const hiddenNextBtn = document.getElementById('hidden-next-btn');
+      if (hiddenNextBtn && typeof hiddenNextBtn.onclick === 'function') {
+        e.preventDefault();
+        hiddenNextBtn.onclick();
+        return;
+      }
     }
-
-    const isModalActive = document.getElementById('modal-overlay')?.classList.contains('active');
-    if (isModalActive) return;
 
     // Multiple-choice shortcuts (1, 2, 3, 4, ...)
     if (!isInput && !PlayerState.answered && !e.repeat && PlayerState.questionsQueue) {
       const q = PlayerState.questionsQueue[PlayerState.currentIndex];
-      const isMcq = q && ((q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||')));
+      const isMcq = Utils.isMcqQuestion(q);
 
       if (isMcq) {
         let keyNum = -1;
@@ -100,7 +115,7 @@ const QuizPlayer = (() => {
     // Flashcard shortcuts (when not typing in an input)
     if (!isInput && PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary') {
       const q = PlayerState.questionsQueue[PlayerState.currentIndex];
-      const isMcq = (q && ((q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'))));
+      const isMcq = Utils.isMcqQuestion(q);
       const isFlashcard = !isMcq && (PlayerState.vocabInputMode === 'flashcard');
 
       if (isFlashcard && !PlayerState.answered) {
@@ -239,15 +254,20 @@ const QuizPlayer = (() => {
     let raw = [...quiz.questions];
     if (settingsObj && settingsObj.swapQA) {
       raw = raw.map(q => {
+        if (Utils.isMcqQuestion(q)) return { ...q };
         let swappedType = q.question_type;
         if (q.question_type === 'fill_word_ipa') swappedType = 'fill_ipa_word';
         else if (q.question_type === 'fill_meaning_ipa') swappedType = 'fill_ipa_meaning';
         else if (q.question_type === 'fill_ipa_word') swappedType = 'fill_word_ipa';
         else if (q.question_type === 'fill_ipa_meaning') swappedType = 'fill_meaning_ipa';
+        else if (q.question_type === 'fill_word_meaning') swappedType = 'fill_meaning_word';
+        else if (q.question_type === 'fill_meaning_word') swappedType = 'fill_word_meaning';
+        else if (q.question_type === 'fill_listen_meaning') swappedType = 'fill_meaning_word';
+        const cleanPromptForAnswer = String(q.question_text || '').replace(/^🎧\s*/, '').trim();
         return {
           ...q,
-          question_text: q.correct_answer.split('/').join(' / '),
-          correct_answer: q.question_text,
+          question_text: Utils.formatAnswerForDisplay(q.correct_answer, false),
+          correct_answer: cleanPromptForAnswer,
           question_type: swappedType
         };
       });
@@ -261,8 +281,8 @@ const QuizPlayer = (() => {
       // and ALL alternative answers for that question type are merged!
       const groupedMap = new Map();
       raw.forEach(q => {
-        const isMcq = (q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'));
-        const cleanPrompt = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim().toLowerCase();
+        const isMcq = Utils.isMcqQuestion(q);
+        const cleanPrompt = Utils.parseMcqQuestionText(String(q.question_text || '').replace(/^🎧\s*/, '')).prompt.trim().toLowerCase();
         const key = `${q.question_type || 'fill'}:${cleanPrompt}`;
 
         if (!groupedMap.has(key)) {
@@ -270,13 +290,13 @@ const QuizPlayer = (() => {
         } else {
           const existing = groupedMap.get(key);
           if (!isMcq && q.correct_answer && existing.correct_answer) {
-            const currentAns = existing.correct_answer.split('/').map(s => s.trim()).filter(Boolean);
-            const newAns = q.correct_answer.split('/').map(s => s.trim()).filter(Boolean);
+            const currentAns = Utils.splitAlternativeAnswers(existing.correct_answer);
+            const newAns = Utils.splitAlternativeAnswers(q.correct_answer);
             existing.correct_answer = Array.from(new Set([...currentAns, ...newAns])).join(' / ');
           }
           if (q.ipa && existing.ipa) {
-            const currentIpas = existing.ipa.split('/').map(s => s.trim()).filter(Boolean);
-            const newIpas = q.ipa.split('/').map(s => s.trim()).filter(Boolean);
+            const currentIpas = Utils.splitAlternativeAnswers(existing.ipa);
+            const newIpas = Utils.splitAlternativeAnswers(q.ipa);
             existing.ipa = Array.from(new Set([...currentIpas, ...newIpas])).join(' / ');
           } else if (q.ipa && !existing.ipa) {
             existing.ipa = q.ipa;
@@ -292,26 +312,27 @@ const QuizPlayer = (() => {
 
     raw.forEach(q => {
       if (q.question_type === 'mcq_listen_word') {
-        const primaryWord = (q.correct_answer || '').split('/')[0].trim();
+        const cleanAnsPrompt = Utils.parseMcqQuestionText(q.correct_answer).prompt;
+        const primaryWord = (Utils.splitAlternativeAnswers(cleanAnsPrompt)[0] || cleanAnsPrompt || '').trim();
         if (primaryWord && (!q.question_text || !q.question_text.includes(primaryWord))) {
-          const parts = (q.question_text || '').split('|||');
-          const optsPart = parts[1] ? '|||' + parts[1] : '';
+          const parsed = Utils.parseMcqQuestionText(q.question_text);
+          const optsPart = parsed.options.length > 0 ? '|||' + JSON.stringify(parsed.options) : '';
           q = { ...q, question_text: '🎧 ' + primaryWord + optsPart };
         }
       }
 
       if (dedupeTypes.has(q.question_type)) {
-        const cleanPrompt = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim().toLowerCase();
+        const cleanPrompt = Utils.parseMcqQuestionText(String(q.question_text || '').replace(/^🎧\s*/, '')).prompt.trim().toLowerCase();
         const key = `${q.question_type}:${cleanPrompt}`;
         if (seenDedupeKeys.has(key)) return;
         seenDedupeKeys.add(key);
       }
 
-      const isMcq = (q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'));
+      const isMcq = Utils.isMcqQuestion(q);
       if (isMcq) {
         fullList.push({ ...q });
       } else {
-        const ansCount = q.correct_answer.split('/').filter(a => a.trim()).length || 1;
+        const ansCount = Utils.splitAlternativeAnswers(q.correct_answer).length || 1;
         for (let i = 0; i < ansCount; i++) {
           fullList.push({ ...q });
         }
@@ -372,7 +393,7 @@ const QuizPlayer = (() => {
           id: r.questionId || r.question?.id,
           question_text: r.questionText || r.question?.question_text,
           question_type: r.questionType || r.question?.question_type,
-          correct_answer: r.userAnswer || ''
+          correct_answer: r.correctAnswer || r.question?.correct_answer || r.userAnswer || ''
         }
       }));
       PlayerState.questionStates = Array.isArray(saved.questionStates) ? saved.questionStates : (saved.results || []).map(r => ({ key: String(r.questionId || r.question?.id) + '|' + (r.questionType || r.question?.question_type) + '|' + r.queueIndex, questionId: r.questionId || r.question?.id, questionType: r.questionType || r.question?.question_type, queueIndex: r.queueIndex, status: r.isCorrect ? 'correct' : 'incorrect' }));
@@ -393,30 +414,36 @@ const QuizPlayer = (() => {
         const savedQueue = saved.queue || saved.questions || saved.questionsQueue || [];
         if (savedQueue.length > 0) {
           const poolMapById = new Map(targetPool.map(q => [String(q.id), q]));
+          const poolMapByPrompt = new Map();
           const poolMapByType = new Map();
           targetPool.forEach(q => {
+            const pKey = `${q.question_type || 'fill'}:${Utils.parseMcqQuestionText(String(q.question_text || '').replace(/^🎧\s*/, '')).prompt.trim().toLowerCase()}`;
+            if (!poolMapByPrompt.has(pKey)) poolMapByPrompt.set(pKey, []);
+            poolMapByPrompt.get(pKey).push(q);
             if (!poolMapByType.has(q.question_type)) poolMapByType.set(q.question_type, []);
             poolMapByType.get(q.question_type).push(q);
           });
 
           const restored = [];
-          const usedIndices = new Set();
+          const usedPoolRefs = new Set();
 
           savedQueue.forEach((item, idx) => {
             let matched = poolMapById.get(String(item.id));
+            if (!matched && item.question_text) {
+              const pKey = `${item.question_type || 'fill'}:${Utils.parseMcqQuestionText(String(item.question_text || '').replace(/^🎧\s*/, '')).prompt.trim().toLowerCase()}`;
+              const promptList = poolMapByPrompt.get(pKey) || [];
+              matched = promptList.find(cand => !usedPoolRefs.has(cand)) || promptList[0];
+            }
             if (!matched && item.question_type) {
               const typeList = poolMapByType.get(item.question_type) || [];
-              matched = typeList.find((_, i) => !usedIndices.has(item.question_type + '_' + i));
-              if (matched) {
-                const matchedIdx = typeList.indexOf(matched);
-                usedIndices.add(item.question_type + '_' + matchedIdx);
-              }
+              matched = typeList.find(cand => !usedPoolRefs.has(cand));
             }
             if (!matched && idx < targetPool.length) {
               matched = targetPool[idx];
             }
 
             if (matched) {
+              usedPoolRefs.add(matched);
               restored.push({
                 ...matched,
                 _failedTries: item._failedTries || 0
@@ -436,13 +463,14 @@ const QuizPlayer = (() => {
         let rawQuestions = [...PlayerState.currentQuiz.questions];
         if (PlayerState.settings.swapQA) {
           rawQuestions = rawQuestions.map(q => {
+            if (Utils.isMcqQuestion(q)) return { ...q };
             let swappedType = q.question_type;
             if (q.question_type === 'fill_word_ipa') swappedType = 'fill_ipa_word';
             else if (q.question_type === 'fill_meaning_ipa') swappedType = 'fill_ipa_meaning';
             return {
               ...q,
-              question_text: q.correct_answer.split('/').join(' / '),
-              correct_answer: q.question_text,
+              question_text: Utils.formatAnswerForDisplay(q.correct_answer, false),
+              correct_answer: String(q.question_text || '').replace(/^🎧\s*/, '').trim(),
               question_type: swappedType
             };
           });
@@ -556,13 +584,14 @@ const QuizPlayer = (() => {
 
       if (PlayerState.settings.swapQA) {
         rawQueue = rawQueue.map(q => {
+          if (Utils.isMcqQuestion(q)) return { ...q };
           let swappedType = q.question_type;
           if (q.question_type === 'fill_word_ipa') swappedType = 'fill_ipa_word';
           else if (q.question_type === 'fill_meaning_ipa') swappedType = 'fill_ipa_meaning';
           return {
             ...q,
-            question_text: q.correct_answer.split('/').join(' / '),
-            correct_answer: q.question_text,
+            question_text: Utils.formatAnswerForDisplay(q.correct_answer, false),
+            correct_answer: String(q.question_text || '').replace(/^🎧\s*/, '').trim(),
             question_type: swappedType
           };
         });
@@ -570,11 +599,11 @@ const QuizPlayer = (() => {
 
       let newQueue = [];
       rawQueue.forEach(q => {
-        const isMcq = (q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'));
+        const isMcq = Utils.isMcqQuestion(q);
         if (isMcq) {
           newQueue.push({ ...q });
         } else {
-          const ansCount = q.correct_answer.split('/').filter(a => a.trim()).length || 1;
+          const ansCount = Utils.splitAlternativeAnswers(q.correct_answer).length || 1;
           for (let i = 0; i < ansCount; i++) {
             newQueue.push({ ...q });
           }
@@ -617,6 +646,7 @@ const QuizPlayer = (() => {
   }
 
   function renderQuestion() {
+    clearAutoAdvanceTimer();
     if (window.PlayerAudio) PlayerAudio.stopVoiceRecognition();
     const queue = PlayerState.questionsQueue;
     const idx = PlayerState.currentIndex;
@@ -637,15 +667,15 @@ const QuizPlayer = (() => {
 
     let displayQuestionText = q.question_text;
     let options = [];
-    const isMcq = (q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'));
+    const isMcq = Utils.isMcqQuestion(q);
     const isListen = q.question_type && (q.question_type.startsWith('fill_listen_') || q.question_type.startsWith('mcq_listen_'));
     const answerKey = PlayerState.getUsedAnswersKey(q);
     const answeredChips = !isMcq ? (PlayerState.usedAnswers[answerKey] || []) : [];
 
-    if (displayQuestionText.includes('|||')) {
-      const parts = displayQuestionText.split('|||');
-      displayQuestionText = parts[0];
-      try { options = JSON.parse(parts[1]); } catch(e) {}
+    if (displayQuestionText && displayQuestionText.includes('|||')) {
+      const parsed = Utils.parseMcqQuestionText(displayQuestionText);
+      displayQuestionText = parsed.prompt;
+      options = parsed.options;
     }
 
     if (displayQuestionText.startsWith('🎧 ')) {
@@ -653,7 +683,8 @@ const QuizPlayer = (() => {
     }
 
     if (q.question_type === 'mcq_listen_word') {
-      const primaryWord = (q.correct_answer || '').split('/')[0].trim();
+      const cleanAnsPrompt = Utils.parseMcqQuestionText(q.correct_answer).prompt;
+      const primaryWord = (Utils.splitAlternativeAnswers(cleanAnsPrompt)[0] || cleanAnsPrompt || '').trim();
       if (primaryWord) {
         displayQuestionText = primaryWord;
       }
@@ -661,7 +692,7 @@ const QuizPlayer = (() => {
 
     let langToSpeak = 'en';
     if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary') {
-      const isMeaningPrompt = q.question_type === 'fill_meaning_word' || q.question_type === 'mcq_meaning_word' || q.question_type === 'mcq_meaning_ipa';
+      const isMeaningPrompt = q.question_type === 'fill_meaning_word' || q.question_type === 'mcq_meaning_word' || q.question_type === 'mcq_meaning_ipa' || q.question_type === 'fill_meaning_ipa';
       langToSpeak = isMeaningPrompt ? PlayerState.currentQuiz.meaning_lang : PlayerState.currentQuiz.vocab_lang;
     }
 
@@ -759,8 +790,9 @@ const QuizPlayer = (() => {
       `;
     } else if (isVocab && vocabInputMode === 'flashcard') {
       const safeCorrectAnswer = String(q.correct_answer || '');
-      const displayAnswer = safeCorrectAnswer.includes('/')
-        ? Array.from(new Set(safeCorrectAnswer.split('/').map(s => s.trim()).filter(Boolean))).join(' / ')
+      const altAnswers = Utils.splitAlternativeAnswers(safeCorrectAnswer);
+      const displayAnswer = altAnswers.length > 1
+        ? Array.from(new Set(altAnswers)).join(' / ')
         : safeCorrectAnswer;
 
       cardBodyHTML = `
@@ -1086,7 +1118,7 @@ const QuizPlayer = (() => {
           id: r.questionId || r.question?.id,
           question_text: r.questionText || r.question?.question_text,
           question_type: r.questionType || r.question?.question_type,
-          correct_answer: r.userAnswer || ''
+          correct_answer: r.correctAnswer || r.question?.correct_answer || r.userAnswer || ''
         }
       }));
       PlayerState.questionStates = Array.isArray(saved.questionStates) ? saved.questionStates : [];
@@ -1517,18 +1549,18 @@ const QuizPlayer = (() => {
     if (isCorrect) {
       if (correctBtn) correctBtn.classList.add('selected');
       const answerKey = PlayerState.getUsedAnswersKey(q);
-      const normalize = (str) => window.Utils ? Utils.normalizeText(str) : String(str || '').trim().toLowerCase().normalize('NFC').replace(/\s+/g, ' ');
+      const normalize = (str) => window.Utils ? Utils.normalizeText(str) : String(str || '').trim().toLowerCase().normalize('NFC').replace(/\u2212/g, '-').replace(/\s+/g, ' ');
       const used = (PlayerState.usedAnswers[answerKey] || []).map(a => normalize(a));
-      const allAnswers = String(q.correct_answer || '').split('/').map(a => a.trim()).filter(Boolean);
+      const allAnswers = Utils.splitAlternativeAnswers(q.correct_answer);
       const unusedAnswer = allAnswers.find(a => !used.includes(normalize(a)));
-      const chosenAnswer = unusedAnswer || allAnswers[0] || '';
+      const chosenAnswer = unusedAnswer || allAnswers[0] || String(q.correct_answer || '').trim();
       submitAnswer(chosenAnswer);
     } else {
       if (wrongBtn) wrongBtn.classList.add('selected');
       PlayerState.answered = true;
       PlayerState.lastAnswerTime = Date.now();
 
-      if (q._word && q._meaning) {
+      if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary' && q._word && q._meaning) {
         PlayerState.addWrongWord(q._word, q._meaning, q._ipa);
       }
 
@@ -1568,7 +1600,11 @@ const QuizPlayer = (() => {
 
       saveProgress();
 
+      let proceeded = false;
       const proceedFunc = () => {
+        if (proceeded) return;
+        proceeded = true;
+        clearAutoAdvanceTimer();
         PlayerState.currentIndex++;
         renderQuestion();
       };
@@ -1587,10 +1623,10 @@ const QuizPlayer = (() => {
               bar.style.width = '100%';
             }, 50);
           }
-          setTimeout(proceedFunc, autoDelay);
+          autoAdvanceTimer = setTimeout(proceedFunc, autoDelay);
         }
       } else {
-        setTimeout(proceedFunc, 600);
+        autoAdvanceTimer = setTimeout(proceedFunc, 600);
       }
     }
   }
@@ -1635,9 +1671,11 @@ const QuizPlayer = (() => {
     let userAnswer = overrideAnswer;
     let input = document.getElementById('answer-input');
     
-    if (userAnswer === null) {
+    if (userAnswer === null || userAnswer === undefined) {
       if (!input) return;
       userAnswer = input.value.trim();
+    } else {
+      userAnswer = String(userAnswer).trim();
     }
 
     if (!userAnswer) {
@@ -1646,8 +1684,8 @@ const QuizPlayer = (() => {
     }
 
     const q = PlayerState.questionsQueue[PlayerState.currentIndex];
-    const isMcq = (q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'));
-    const isCorrect = PlayerState.checkAnswer(userAnswer, q.correct_answer);
+    const isMcq = Utils.isMcqQuestion(q);
+    const isCorrect = PlayerState.checkAnswer(userAnswer, q.correct_answer, q);
     
     const feedback = document.getElementById('answer-feedback');
     let submitBtn = document.getElementById('submit-btn');
@@ -1707,7 +1745,11 @@ const QuizPlayer = (() => {
       feedback.style.color = '';
       feedback.textContent = I18n.t('play.correct');
       
+      let proceeded = false;
       const proceedFunc = () => {
+        if (proceeded) return;
+        proceeded = true;
+        clearAutoAdvanceTimer();
         PlayerState.currentIndex++;
         renderQuestion();
       };
@@ -1736,14 +1778,14 @@ const QuizPlayer = (() => {
               bar.style.width = '100%';
             }, 50);
           }
-          setTimeout(proceedFunc, autoDelay);
+          autoAdvanceTimer = setTimeout(proceedFunc, autoDelay);
         }
       }
     } else {
       const dontRememberBtn = document.getElementById('dont-remember-btn');
       if (dontRememberBtn) dontRememberBtn.style.display = 'none';
 
-      if (q._word && q._meaning) {
+      if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary' && q._word && q._meaning) {
         PlayerState.addWrongWord(q._word, q._meaning, q._ipa);
       }
 
@@ -1778,9 +1820,7 @@ const QuizPlayer = (() => {
 
       feedback.style.color = '';
       const safeCorrectAnswer = String(q.correct_answer || '');
-      const displayAnswer = safeCorrectAnswer.includes('/')
-        ? safeCorrectAnswer.split('/').join(' / ')
-        : safeCorrectAnswer;
+      const displayAnswer = Utils.formatAnswerForDisplay(safeCorrectAnswer, isMcq);
 
       feedback.className = 'answer-feedback show incorrect';
       feedback.innerHTML = I18n.t('play.incorrect', { answer: `<strong>${Components.escapeHtml(displayAnswer)}</strong>` });
@@ -1795,7 +1835,7 @@ const QuizPlayer = (() => {
           } else {
             optAnswer = el.getAttribute('data-answer') || (el.querySelector('.mcq-option-text') ? el.querySelector('.mcq-option-text').textContent.trim() : el.textContent.trim());
           }
-          if (PlayerState.checkAnswer(optAnswer, q.correct_answer)) {
+          if (PlayerState.checkAnswer(optAnswer, q.correct_answer, q)) {
             el.classList.add('correct');
           }
         });
@@ -1821,7 +1861,11 @@ const QuizPlayer = (() => {
 
       saveProgress();
 
+      let proceeded = false;
       const proceedFunc = () => {
+        if (proceeded) return;
+        proceeded = true;
+        clearAutoAdvanceTimer();
         PlayerState.currentIndex++;
         renderQuestion();
       };
@@ -1851,12 +1895,12 @@ const QuizPlayer = (() => {
     if (dontRememberBtn) dontRememberBtn.style.display = 'none';
 
     const q = PlayerState.questionsQueue[PlayerState.currentIndex];
-    const isMcq = (q.question_type && q.question_type.startsWith('mcq')) || (q.question_text && q.question_text.includes('|||'));
+    const isMcq = Utils.isMcqQuestion(q);
     const feedback = document.getElementById('answer-feedback');
     let submitBtn = document.getElementById('submit-btn');
     let input = document.getElementById('answer-input');
 
-    if (q._word && q._meaning) {
+    if (PlayerState.currentQuiz && PlayerState.currentQuiz.quiz_type === 'vocabulary' && q._word && q._meaning) {
       PlayerState.addWrongWord(q._word, q._meaning, q._ipa);
     }
 
@@ -1888,9 +1932,7 @@ const QuizPlayer = (() => {
 
     feedback.style.color = '';
     const safeCorrectAnswer = String(q.correct_answer || '');
-    const displayAnswer = safeCorrectAnswer.includes('/')
-      ? safeCorrectAnswer.split('/').join(' / ')
-      : safeCorrectAnswer;
+    const displayAnswer = Utils.formatAnswerForDisplay(safeCorrectAnswer, isMcq);
 
     feedback.className = 'answer-feedback show incorrect';
     feedback.innerHTML = I18n.t('play.dontRememberFeedback', { answer: `<strong>${Components.escapeHtml(displayAnswer)}</strong>` });
@@ -1905,7 +1947,7 @@ const QuizPlayer = (() => {
         } else {
           optAnswer = el.getAttribute('data-answer') || (el.querySelector('.mcq-option-text') ? el.querySelector('.mcq-option-text').textContent.trim() : el.textContent.trim());
         }
-        if (PlayerState.checkAnswer(optAnswer, q.correct_answer)) {
+        if (PlayerState.checkAnswer(optAnswer, q.correct_answer, q)) {
           el.classList.add('correct');
         }
       });
@@ -1923,11 +1965,16 @@ const QuizPlayer = (() => {
         isCorrect: false,
         retries: PlayerState.currentRetries,
       });
+      PlayerState.setQuestionState(q, PlayerState.currentIndex, 'incorrect');
     }
 
     saveProgress();
 
+    let proceeded = false;
     const proceedFunc = () => {
+      if (proceeded) return;
+      proceeded = true;
+      clearAutoAdvanceTimer();
       PlayerState.currentIndex++;
       renderQuestion();
     };
@@ -2079,26 +2126,25 @@ const QuizPlayer = (() => {
     return filtered.map((r, i) => {
       const icon = r.isCorrect ? '✅' : '❌';
       
-      let displayQText = (r.question && r.question.question_text) || r.questionText || '';
-      if (displayQText.includes('|||')) {
-        displayQText = displayQText.split('|||')[0];
-      }
+      const rawQText = (r.question && r.question.question_text) || r.questionText || '';
+      let displayQText = Utils.parseMcqQuestionText(rawQText).prompt;
       if (displayQText.startsWith('🎧 ')) {
         displayQText = displayQText.substring(2).trim();
       }
 
       const resQType = (r.question && r.question.question_type) || r.questionType || '';
       if (resQType === 'mcq_listen_word') {
-        const primaryWord = String((r.question && r.question.correct_answer) || r.correctAnswer || '').split('/')[0].trim();
+        const rawAns = String((r.question && r.question.correct_answer) || r.correctAnswer || '');
+        const cleanAnsPrompt = Utils.parseMcqQuestionText(rawAns).prompt;
+        const primaryWord = (Utils.splitAlternativeAnswers(cleanAnsPrompt)[0] || cleanAnsPrompt || '').trim();
         if (primaryWord) {
           displayQText = primaryWord;
         }
       }
 
+      const isResMcq = Utils.isMcqQuestion({ question_type: resQType, question_text: rawQText });
       const rawCorrectAnswer = String((r.question && r.question.correct_answer) || r.correctAnswer || '');
-      const displayAnswer = rawCorrectAnswer.includes('/')
-        ? rawCorrectAnswer.split('/').join(' / ')
-        : rawCorrectAnswer;
+      const displayAnswer = Utils.formatAnswerForDisplay(rawCorrectAnswer, isResMcq);
 
       let answerDetail;
       if (r.isCorrect) {

@@ -102,22 +102,19 @@ const QuizEditor = (() => {
 
         if (promptText.includes('|||')) {
           isMcq = true;
-          const parts = promptText.split('|||');
-          promptText = parts[0];
-          try {
-            const parsedOpts = JSON.parse(parts[1]);
-            if (Array.isArray(parsedOpts)) {
-              options = [
-                parsedOpts[0] || '',
-                parsedOpts[1] || '',
-                parsedOpts[2] || '',
-                parsedOpts[3] || ''
-              ];
-            }
-          } catch (e) {}
+          const parsed = Utils.parseMcqQuestionText(promptText);
+          promptText = parsed.prompt;
+          if (parsed.options.length > 0) {
+            options = [
+              parsed.options[0] || '',
+              parsed.options[1] || '',
+              parsed.options[2] || '',
+              parsed.options[3] || ''
+            ];
+          }
 
-          const normCorrect = String(q.correct_answer || '').trim().toLowerCase();
-          const foundIdx = options.findIndex(o => String(o).trim().toLowerCase() === normCorrect);
+          const normCorrect = Utils.normalizeText(q.correct_answer);
+          const foundIdx = options.findIndex(o => Utils.normalizeText(o) === normCorrect);
           correctOptIndex = foundIdx >= 0 ? foundIdx : 0;
         }
 
@@ -252,14 +249,19 @@ const QuizEditor = (() => {
           </div>
           <div class="form-group answers-group" style="margin-bottom: 12px;">
             <label class="form-label" style="font-size: 13px; font-weight: 600;">${aLabel}</label>
-            ${(q.correct_answer || '').split('/').map((ans, aIdx) => `
+            ${(() => {
+              const splitAns = Utils.splitAlternativeAnswers(q.correct_answer);
+              const rawAns = String(q.correct_answer || '');
+              const answerList = splitAns.length > 0 ? (rawAns.endsWith('/') && !Utils.isSingleSlashedExpression(rawAns) ? [...splitAns, ''] : splitAns) : [''];
+              return answerList.map((ans, aIdx) => `
               <div style="display: flex; gap: 8px; margin-bottom: 8px;">
                 <input type="text" class="form-input q-answer-input" 
                        placeholder="${aPlaceholder}" 
                        value="${Components.escapeHtml(ans)}">
                 ${aIdx > 0 ? `<button class="btn btn-sm btn-ghost" onclick="QuizEditor.removeAnswerOption(${idx}, ${aIdx})">✕</button>` : ''}
               </div>
-            `).join('')}
+            `).join('');
+            })()}
             <button class="btn btn-sm btn-ghost" onclick="QuizEditor.addAnswerOption(${idx})" style="margin-top: 4px;">
               ${I18n.t('create.addAnswer')}
             </button>
@@ -339,7 +341,7 @@ const QuizEditor = (() => {
   function removeAnswerOption(qIndex, aIndex) {
     syncQuestionsFromDOM();
     if (questionsList[qIndex]) {
-      const answers = (questionsList[qIndex].correct_answer || '').split('/');
+      const answers = Utils.splitAlternativeAnswers(questionsList[qIndex].correct_answer);
       answers.splice(aIndex, 1);
       questionsList[qIndex].correct_answer = answers.join('/');
       renderQuestionsList();

@@ -139,8 +139,8 @@ router.post('/wrong-words/add', requireAuth, (req, res) => {
       return res.status(400).json({ error: 'Word and meaning are required' });
     }
 
-    const cleanWord = String(word).trim();
-    const cleanMeaning = String(meaning).trim();
+    const cleanWord = String(word).replace(/^🎧\s*/, '').split('|||')[0].trim();
+    const cleanMeaning = String(meaning).split('|||')[0].trim();
     const cleanIpa = ipa ? String(ipa).trim() : '';
 
     if (!cleanWord || !cleanMeaning) {
@@ -162,9 +162,9 @@ router.post('/wrong-words/add', requireAuth, (req, res) => {
       let w = '', m = '', p = q.ipa || '';
       if (q.question_type === 'fill_word_meaning' || q.question_type === 'mcq_word_meaning') {
         w = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim();
-        m = (q.correct_answer || '').trim();
+        m = (q.correct_answer || '').split('|||')[0].trim();
       } else if (q.question_type === 'fill_meaning_word' || q.question_type === 'mcq_meaning_word') {
-        w = (q.correct_answer || '').trim();
+        w = (q.correct_answer || '').split('|||')[0].trim();
         m = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim();
       }
       if (w && m) {

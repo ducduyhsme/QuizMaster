@@ -70,6 +70,7 @@ const PlayerState = (() => {
         questionId: r.questionId || r.question?.id,
         questionText: r.questionText || r.question?.question_text,
         questionType: r.questionType || r.question?.question_type,
+        correctAnswer: r.correctAnswer || r.question?.correct_answer || '',
         queueIndex: r.queueIndex,
         userAnswer: r.userAnswer,
         isCorrect: r.isCorrect,
@@ -189,6 +190,7 @@ const PlayerState = (() => {
           questionId: r.questionId || r.question?.id,
           questionText: r.questionText || r.question?.question_text,
           questionType: r.questionType || r.question?.question_type,
+          correctAnswer: r.correctAnswer || r.question?.correct_answer || '',
           queueIndex: r.queueIndex,
           userAnswer: r.userAnswer,
           isCorrect: r.isCorrect,
@@ -246,6 +248,7 @@ const PlayerState = (() => {
           questionId: r.questionId || r.question?.id,
           questionText: r.questionText || r.question?.question_text,
           questionType: r.questionType || r.question?.question_type,
+          correctAnswer: r.correctAnswer || r.question?.correct_answer || '',
           queueIndex: r.queueIndex,
           userAnswer: r.userAnswer,
           isCorrect: r.isCorrect,
@@ -415,12 +418,37 @@ const PlayerState = (() => {
     return shuffled;
   }
 
-  function checkAnswer(userAnswer, correctAnswer) {
-    if (!correctAnswer) return false;
-    const normalize = (str) => Utils ? Utils.normalizeText(str) : String(str || '').trim().toLowerCase().normalize('NFC').replace(/\s+/g, ' ');
+  function checkAnswer(userAnswer, correctAnswer, questionOrOpts = null) {
+    if (correctAnswer === null || correctAnswer === undefined || String(correctAnswer).trim() === '') {
+      return false;
+    }
+    const normalize = (str) => Utils
+      ? Utils.normalizeText(str)
+      : String(str || '').trim().toLowerCase().normalize('NFC').replace(/\u2212/g, '-').replace(/\s+/g, ' ');
 
     const userNorm = normalize(userAnswer);
-    const acceptedAnswers = String(correctAnswer).split('/').map(a => normalize(a));
+    if (!userNorm) return false;
+
+    // Always accept an exact normalized match first (handles formulas, fractions, URLs, wrapped IPA)
+    if (userNorm === normalize(correctAnswer)) {
+      return true;
+    }
+
+    const isMcq = typeof questionOrOpts === 'boolean'
+      ? questionOrOpts
+      : Boolean(questionOrOpts && typeof questionOrOpts === 'object' && (
+          questionOrOpts.isMcq === true ||
+          (Utils ? Utils.isMcqQuestion(questionOrOpts) : ((questionOrOpts.question_type && questionOrOpts.question_type.startsWith('mcq')) || (questionOrOpts.question_text && questionOrOpts.question_text.includes('|||'))))
+        ));
+
+    // Multiple-choice options are single values and must never be split on '/'
+    if (isMcq) {
+      return false;
+    }
+
+    const acceptedAnswers = Utils
+      ? Utils.splitAlternativeAnswers(correctAnswer).map(a => normalize(a))
+      : String(correctAnswer).split('/').map(a => normalize(a)).filter(Boolean);
 
     return acceptedAnswers.some(a => a === userNorm);
   }
@@ -453,7 +481,13 @@ const PlayerState = (() => {
     const ipaToWords = new Map();
     const ipaToMeanings = new Map();
 
-    const split = (str) => String(str || '').split('/').map(s => s.trim()).filter(Boolean);
+    const split = (str) => Utils
+      ? Utils.splitAlternativeAnswers(str)
+      : String(str || '').split('/').map(s => s.trim()).filter(Boolean);
+    const extractPrompt = (str) => {
+      const cleaned = String(str || '').replace(/^🎧\s*/, '');
+      return (Utils ? Utils.parseMcqQuestionText(cleaned).prompt : cleaned.split('|||')[0]).trim();
+    };
 
     questions.forEach(q => {
       const qtype = q.question_type || '';
@@ -462,28 +496,28 @@ const PlayerState = (() => {
       let meanings = [];
 
       if (qtype === 'fill_word_meaning' || qtype === 'mcq_word_meaning') {
-        words = split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
+        words = split(extractPrompt(q.question_text));
         meanings = split(q.correct_answer);
       } else if (qtype === 'fill_meaning_word' || qtype === 'mcq_meaning_word') {
         words = split(q.correct_answer);
-        meanings = split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
+        meanings = split(extractPrompt(q.question_text));
       } else if (qtype === 'fill_listen_meaning' || qtype === 'mcq_listen_meaning') {
-        words = split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
+        words = split(extractPrompt(q.question_text));
         meanings = split(q.correct_answer);
       } else if (qtype === 'fill_listen_word' || qtype === 'mcq_listen_word') {
         words = split(q.correct_answer);
       } else if (qtype === 'fill_word_ipa' || qtype === 'mcq_word_ipa') {
-        words = split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
+        words = split(extractPrompt(q.question_text));
         split(q.correct_answer).forEach(p => ipas.push(p));
       } else if (qtype === 'fill_meaning_ipa' || qtype === 'mcq_meaning_ipa') {
-        meanings = split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]);
+        meanings = split(extractPrompt(q.question_text));
         split(q.correct_answer).forEach(p => ipas.push(p));
       } else if (qtype === 'fill_ipa_word' || qtype === 'mcq_ipa_word') {
         words = split(q.correct_answer);
-        split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]).forEach(p => ipas.push(p));
+        split(extractPrompt(q.question_text)).forEach(p => ipas.push(p));
       } else if (qtype === 'fill_ipa_meaning' || qtype === 'mcq_ipa_meaning') {
         meanings = split(q.correct_answer);
-        split((q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0]).forEach(p => ipas.push(p));
+        split(extractPrompt(q.question_text)).forEach(p => ipas.push(p));
       }
 
       words.forEach(w => {
@@ -513,7 +547,7 @@ const PlayerState = (() => {
 
     questions.forEach(q => {
       const qtype = q.question_type || '';
-      const cleanPrompt = (q.question_text || '').replace(/^🎧\s*/, '').split('|||')[0].trim();
+      const cleanPrompt = extractPrompt(q.question_text);
       const cleanAns = (q.correct_answer || '').trim();
 
       const resolvedWords = new Set();
